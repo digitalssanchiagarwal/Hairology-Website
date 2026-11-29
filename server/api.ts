@@ -23,6 +23,11 @@ const CONFIG_FILE = path.join(DATA_DIR, 'founder_config.json');
 interface FounderConfig {
   accessCode?: string;
   cardPaymentLink?: string;
+  upiId?: string;
+  upiName?: string;
+  backupUpiId?: string;
+  backupUpiName?: string;
+  upiMobileNumber?: string;
 }
 
 function ensureDataDir(): void {
@@ -223,6 +228,36 @@ function getCardPaymentLink(): string {
   return '';
 }
 
+function getActivePaymentConfig() {
+  const cfg = readFounderConfig();
+  const upiId =
+    typeof cfg.upiId === 'string' && cfg.upiId.trim().includes('@')
+      ? cfg.upiId.trim()
+      : CONNECTED_UPI_ID;
+  const upiName =
+    typeof cfg.upiName === 'string' && cfg.upiName.trim().length >= 2
+      ? cfg.upiName.trim()
+      : 'Ssanchi Agarwal';
+  const backupUpiId =
+    typeof cfg.backupUpiId === 'string' && cfg.backupUpiId.trim().includes('@')
+      ? cfg.backupUpiId.trim()
+      : '';
+  const backupUpiName =
+    typeof cfg.backupUpiName === 'string' && cfg.backupUpiName.trim().length >= 2
+      ? cfg.backupUpiName.trim()
+      : upiName;
+  const upiMobileNumber =
+    typeof cfg.upiMobileNumber === 'string' ? cfg.upiMobileNumber.trim().slice(0, 20) : '';
+  return {
+    upiId,
+    upiName,
+    backupUpiId,
+    backupUpiName,
+    upiMobileNumber,
+    cardPaymentLink: getCardPaymentLink(),
+  };
+}
+
 function buildOwnerOrderAlertMessage(order: Order): string {
   const itemsList = order.items
     .map(it => `• ${it.quantity}x ${it.productName} (${it.variantLabel}) — ₹${it.price * it.quantity}`)
@@ -419,11 +454,7 @@ export function attachApiRoutes(app: express.Express): void {
   });
 
   app.get('/api/payment-config', (_req, res) => {
-    res.json({
-      upiId: CONNECTED_UPI_ID,
-      upiName: CONNECTED_UPI_NAME,
-      cardPaymentLink: getCardPaymentLink(),
-    });
+    res.json(getActivePaymentConfig());
   });
 
   // ================= FOUNDER TWO-STEP AUTHENTICATION =================
@@ -477,13 +508,36 @@ export function attachApiRoutes(app: express.Express): void {
   });
 
   app.post('/api/founder/payment-links', requireFounderAuth, (req, res) => {
-    const rawLink = typeof req.body?.cardPaymentLink === 'string' ? req.body.cardPaymentLink.trim() : '';
+    const rawLink = typeof req.body?.cardPaymentLink === 'string' ? req.body.cardPaymentLink.trim() : undefined;
     if (rawLink && !/^https?:\/\//i.test(rawLink)) {
       res.status(400).json({ error: 'Card payment link must start with https:// or http://' });
       return;
     }
-    writeFounderConfig({ cardPaymentLink: rawLink });
-    res.json({ success: true, cardPaymentLink: getCardPaymentLink() });
+    const upiId = typeof req.body?.upiId === 'string' ? req.body.upiId.trim().slice(0, 64) : undefined;
+    const upiName = typeof req.body?.upiName === 'string' ? req.body.upiName.trim().slice(0, 80) : undefined;
+    const backupUpiId = typeof req.body?.backupUpiId === 'string' ? req.body.backupUpiId.trim().slice(0, 64) : undefined;
+    const backupUpiName = typeof req.body?.backupUpiName === 'string' ? req.body.backupUpiName.trim().slice(0, 80) : undefined;
+    const upiMobileNumber = typeof req.body?.upiMobileNumber === 'string' ? req.body.upiMobileNumber.trim().slice(0, 20) : undefined;
+
+    if (upiId && !upiId.includes('@')) {
+      res.status(400).json({ error: 'Primary UPI ID must contain @ (e.g. yourname@okhdfcbank).' });
+      return;
+    }
+    if (backupUpiId && !backupUpiId.includes('@')) {
+      res.status(400).json({ error: 'Backup UPI ID must contain @ (e.g. yourname@ybl).' });
+      return;
+    }
+
+    const patch: Partial<FounderConfig> = {};
+    if (rawLink !== undefined) patch.cardPaymentLink = rawLink;
+    if (upiId !== undefined) patch.upiId = upiId || CONNECTED_UPI_ID;
+    if (upiName !== undefined) patch.upiName = upiName || 'Ssanchi Agarwal';
+    if (backupUpiId !== undefined) patch.backupUpiId = backupUpiId;
+    if (backupUpiName !== undefined) patch.backupUpiName = backupUpiName;
+    if (upiMobileNumber !== undefined) patch.upiMobileNumber = upiMobileNumber;
+
+    writeFounderConfig(patch);
+    res.json({ success: true, ...getActivePaymentConfig() });
   });
 
   // ================= CUSTOMER CHECKOUT STEP 2: CREATE PENDING ORDER =================
@@ -542,15 +596,16 @@ export function attachApiRoutes(app: express.Express): void {
         const nextOrders = [...orders];
         nextOrders[existingIdx] = refreshedOrder;
         writeOrders(nextOrders);
-        const upiAmountParam = total > 2000 ? '' : `&am=${Math.round(total)}`;
-        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(CONNECTED_UPI_ID)}&pn=${encodeURIComponent('Ssanchi Agarwal')}${upiAmountParam}&cu=INR&tn=${encodeURIComponent(`Hairology Order ${refreshedOrder.id.replace(/[^a-zA-Z0-9]/g, '')}`)}`;
-        res.json({ order: refreshedOrder, upiId: CONNECTED_UPI_ID, upiDeepLink });
+        const activeCfg = getActivePaymentConfig();
+        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&cu=INR`;
+        res.json({ order: refreshedOrder, upiId: activeCfg.upiId, upiDeepLink });
         return;
       }
 
       const allowedMethods: Array<Order['paymentMethod']> = ['UPI_QR', 'UPI', 'CARD', 'NETBANKING'];
       const chosenMethod: Order['paymentMethod'] = allowedMethods.includes(paymentMethod) ? paymentMethod : 'UPI_QR';
 
+      const activeCfg = getActivePaymentConfig();
       const randomNum = Math.floor(1000 + Math.random() * 9000);
       const orderId = `HR-2026-${randomNum}`;
       const newOrder: Order = {
@@ -575,18 +630,17 @@ export function attachApiRoutes(app: express.Express): void {
         paymentMethod: chosenMethod,
         paymentStatus: 'PENDING',
         orderStatus: 'PENDING_CONFIRMATION',
-        payerUpi: CONNECTED_UPI_ID,
+        payerUpi: activeCfg.upiId,
         paymentInitiated: false,
         trackingNumber: `DELHIVERY-AWB-${Math.floor(100000000 + Math.random() * 900000000)}`,
       };
 
       writeOrders([newOrder, ...orders]);
-      const upiAmountParam = total > 2000 ? '' : `&am=${Math.round(total)}`;
-      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(CONNECTED_UPI_ID)}&pn=${encodeURIComponent('Ssanchi Agarwal')}${upiAmountParam}&cu=INR&tn=${encodeURIComponent(`Hairology Order ${orderId.replace(/[^a-zA-Z0-9]/g, '')}`)}`;
+      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&cu=INR`;
 
       res.json({
         order: newOrder,
-        upiId: CONNECTED_UPI_ID,
+        upiId: activeCfg.upiId,
         upiDeepLink,
       });
     } catch (err) {

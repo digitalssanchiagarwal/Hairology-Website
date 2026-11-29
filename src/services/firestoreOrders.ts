@@ -1,6 +1,8 @@
 import {
   collection,
   doc,
+  getDoc,
+  setDoc,
   onSnapshot,
   writeBatch,
   serverTimestamp,
@@ -485,6 +487,62 @@ export async function fsSyncPaidOrdersToCloud(
         await batch.commit();
       }
     }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export interface StorePaymentConfig {
+  upiId: string;
+  upiName: string;
+  backupUpiId?: string;
+  backupUpiName?: string;
+  upiMobileNumber?: string;
+}
+
+export async function fsGetPaymentConfig(): Promise<StorePaymentConfig | null> {
+  const path = 'storeConfig/payment';
+  try {
+    const snap = await getDoc(doc(db, 'storeConfig', 'payment'));
+    if (!snap.exists()) return null;
+    const d = snap.data() as Record<string, unknown>;
+    const upiId = typeof d.upiId === 'string' ? d.upiId.trim() : '';
+    const upiName = typeof d.upiName === 'string' ? d.upiName.trim() : '';
+    if (!upiId || !upiName) return null;
+    return {
+      upiId,
+      upiName,
+      ...(typeof d.backupUpiId === 'string' && d.backupUpiId.trim() ? { backupUpiId: d.backupUpiId.trim() } : {}),
+      ...(typeof d.backupUpiName === 'string' && d.backupUpiName.trim()
+        ? { backupUpiName: d.backupUpiName.trim() }
+        : {}),
+      ...(typeof d.upiMobileNumber === 'string' && d.upiMobileNumber.trim()
+        ? { upiMobileNumber: d.upiMobileNumber.trim() }
+        : {}),
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function fsSavePaymentConfig(cfg: StorePaymentConfig): Promise<void> {
+  const path = 'storeConfig/payment';
+  try {
+    const payload: Record<string, unknown> = {
+      upiId: clampString(cfg.upiId, 'guddan1102@okhdfcbank', 5, 64),
+      upiName: clampString(cfg.upiName, 'Ssanchi Agarwal', 2, 80),
+      updatedAt: serverTimestamp(),
+    };
+    if (cfg.backupUpiId?.trim()) {
+      payload.backupUpiId = cfg.backupUpiId.trim().slice(0, 64);
+    }
+    if (cfg.backupUpiName?.trim()) {
+      payload.backupUpiName = cfg.backupUpiName.trim().slice(0, 80);
+    }
+    if (cfg.upiMobileNumber?.trim()) {
+      payload.upiMobileNumber = cfg.upiMobileNumber.trim().slice(0, 20);
+    }
+    await setDoc(doc(db, 'storeConfig', 'payment'), payload);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

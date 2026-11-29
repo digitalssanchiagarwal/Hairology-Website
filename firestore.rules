@@ -229,6 +229,29 @@ service cloud.firestore {
       allow delete: if isValidId(orderId) && isAdmin() && existing().paymentStatus != 'PAID';
     }
 
+    function isValidPaymentConfig(data) {
+      return data is map &&
+        data.keys().hasAll(['upiId', 'upiName', 'updatedAt']) &&
+        data.keys().hasOnly(['upiId', 'upiName', 'backupUpiId', 'backupUpiName', 'upiMobileNumber', 'updatedAt']) &&
+        data.upiId is string && data.upiId.size() >= 5 && data.upiId.size() <= 64 &&
+        data.upiName is string && data.upiName.size() >= 2 && data.upiName.size() <= 80 &&
+        (!('backupUpiId' in data) || (data.backupUpiId is string && data.backupUpiId.size() <= 64)) &&
+        (!('backupUpiName' in data) || (data.backupUpiName is string && data.backupUpiName.size() <= 80)) &&
+        (!('upiMobileNumber' in data) || (data.upiMobileNumber is string && data.upiMobileNumber.size() <= 20)) &&
+        data.updatedAt is timestamp;
+    }
+
+    // ================= STORE PAYMENT CONFIG (ZERO PII) =================
+    match /storeConfig/{configId} {
+      allow get: if configId == 'payment';
+      allow list: if false;
+      allow create, update: if configId == 'payment' &&
+        isAdmin() &&
+        isValidPaymentConfig(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
     // ================= ADMINS REGISTRY =================
     match /admins/{uid} {
       allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());

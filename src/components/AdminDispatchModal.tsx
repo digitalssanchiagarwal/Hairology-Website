@@ -27,11 +27,15 @@ import {
   Phone,
   User,
   Trash2,
-  Plus
+  Plus,
+  QrCode,
+  Check
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { ADMIN_PHONE, PRODUCTS, USER_UPI_ID } from '../data/products';
 import { Order } from '../types';
+import { auth, isAuthorizedFounderUser } from '../firebase';
+import { fsGetPaymentConfig, fsSavePaymentConfig } from '../services/firestoreOrders';
 
 const AUTHORIZED_FOUNDER_EMAILS = [
   'guddan1102@gmail.com',
@@ -142,6 +146,16 @@ export const AdminDispatchModal: React.FC = () => {
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [manualFormError, setManualFormError] = useState<string | null>(null);
 
+  // UPI ID & Scanner Config (Tab 3)
+  const [cfgUpiId, setCfgUpiId] = useState(USER_UPI_ID);
+  const [cfgUpiName, setCfgUpiName] = useState('Ssanchi Agarwal');
+  const [cfgBackupUpiId, setCfgBackupUpiId] = useState('');
+  const [cfgBackupUpiName, setCfgBackupUpiName] = useState('');
+  const [cfgUpiMobileNumber, setCfgUpiMobileNumber] = useState('');
+  const [isSavingUpiConfig, setIsSavingUpiConfig] = useState(false);
+  const [upiConfigMsg, setUpiConfigMsg] = useState<string | null>(null);
+  const [upiConfigError, setUpiConfigError] = useState<string | null>(null);
+
   const markWhatsappPromptDone = (orderId: string) => {
     setWhatsappPromptDoneIds(prev => {
       if (prev.includes(orderId)) return prev;
@@ -195,6 +209,46 @@ export const AdminDispatchModal: React.FC = () => {
       document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isAdminOpen, isAuthenticated, savedCreds, fetchFounderOrders]);
+
+  // Load current UPI & scanner settings when Founder Panel opens
+  useEffect(() => {
+    if (!isAdminOpen || !isAuthenticated) return;
+    let cancelled = false;
+    Promise.all([
+      fetch('/api/payment-config')
+        .then(res => tryParseJson(res))
+        .catch(() => null),
+      fsGetPaymentConfig().catch(() => null),
+    ]).then(([apiCfg, fsCfg]) => {
+      if (cancelled) return;
+      const upiId =
+        (typeof apiCfg?.upiId === 'string' && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiId : '') ||
+        fsCfg?.upiId ||
+        (typeof apiCfg?.upiId === 'string' ? apiCfg.upiId : '') ||
+        USER_UPI_ID;
+      const upiName =
+        (typeof apiCfg?.upiId === 'string' && apiCfg.upiId !== USER_UPI_ID && typeof apiCfg?.upiName === 'string'
+          ? apiCfg.upiName
+          : '') ||
+        fsCfg?.upiName ||
+        (typeof apiCfg?.upiName === 'string' ? apiCfg.upiName : '') ||
+        'Ssanchi Agarwal';
+      setCfgUpiId(upiId);
+      setCfgUpiName(upiName);
+      setCfgBackupUpiId(
+        (typeof apiCfg?.backupUpiId === 'string' ? apiCfg.backupUpiId : '') || fsCfg?.backupUpiId || ''
+      );
+      setCfgBackupUpiName(
+        (typeof apiCfg?.backupUpiName === 'string' ? apiCfg.backupUpiName : '') || fsCfg?.backupUpiName || ''
+      );
+      setCfgUpiMobileNumber(
+        (typeof apiCfg?.upiMobileNumber === 'string' ? apiCfg.upiMobileNumber : '') || fsCfg?.upiMobileNumber || ''
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdminOpen, isAuthenticated]);
 
   // Reset to 2-step verification gate whenever Founder Panel is opened via URL or search
   useEffect(() => {
@@ -521,6 +575,92 @@ export const AdminDispatchModal: React.FC = () => {
     showToast(`Test notification ready for ${ADMIN_PHONE} via Hairology Notification Bridge.`);
   };
 
+  const handleSaveUpiConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!savedCreds) return;
+    setUpiConfigError(null);
+    setUpiConfigMsg(null);
+
+    const cleanUpiId = cfgUpiId.trim();
+    const cleanUpiName = cfgUpiName.trim();
+    const cleanBackupUpiId = cfgBackupUpiId.trim();
+    const cleanBackupUpiName = cfgBackupUpiName.trim();
+    const cleanMobile = cfgUpiMobileNumber.trim();
+
+    if (!cleanUpiId || !cleanUpiId.includes('@')) {
+      setUpiConfigError('Primary UPI ID must include @ (e.g. yourname@okhdfcbank or merchant@paytm).');
+      return;
+    }
+    if (!cleanUpiName || cleanUpiName.length < 2) {
+      setUpiConfigError('Please enter Account Holder or Business Name (min 2 characters).');
+      return;
+    }
+    if (cleanBackupUpiId && !cleanBackupUpiId.includes('@')) {
+      setUpiConfigError('Backup UPI ID must include @ (or leave it blank).');
+      return;
+    }
+
+    setIsSavingUpiConfig(true);
+    try {
+      let apiError: string | null = null;
+      let savedSomewhere = false;
+
+      try {
+        const res = await fetch('/api/founder/payment-links', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-founder-email': savedCreds.email,
+            'x-founder-code': savedCreds.code,
+          },
+          body: JSON.stringify({
+            upiId: cleanUpiId,
+            upiName: cleanUpiName,
+            backupUpiId: cleanBackupUpiId,
+            backupUpiName: cleanBackupUpiName,
+            upiMobileNumber: cleanMobile,
+          }),
+        });
+        const data = await tryParseJson(res);
+        if (data !== null) {
+          if (res.ok) {
+            savedSomewhere = true;
+          } else {
+            apiError = typeof data.error === 'string' ? data.error : 'Could not save UPI settings.';
+          }
+        }
+      } catch {
+        // Static hosting fallback below
+      }
+
+      if (apiError) {
+        setUpiConfigError(apiError);
+        return;
+      }
+
+      if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
+        await fsSavePaymentConfig({
+          upiId: cleanUpiId,
+          upiName: cleanUpiName,
+          backupUpiId: cleanBackupUpiId,
+          backupUpiName: cleanBackupUpiName,
+          upiMobileNumber: cleanMobile,
+        }).catch(() => {});
+        savedSomewhere = true;
+      }
+
+      if (savedSomewhere) {
+        setUpiConfigMsg('UPI ID & Scanner settings saved! Checkout updated immediately.');
+        showToast('UPI & Scanner settings updated!');
+        setTimeout(() => setUpiConfigMsg(null), 4000);
+      } else {
+        setUpiConfigError('Could not reach backend to save settings. Please try again.');
+      }
+    } finally {
+      setIsSavingUpiConfig(false);
+    }
+  };
+
   const getCleanPhone = (phoneStr: string) => {
     const digits = phoneStr.replace(/\D/g, '');
     return digits.startsWith('91') ? digits : `91${digits.slice(-10)}`;
@@ -806,7 +946,7 @@ export const AdminDispatchModal: React.FC = () => {
                 </span>
               </div>
               <div className="text-xs text-[#C5A880] font-mono mt-0.5">
-                Owner: {ADMIN_PHONE} • Connected UPI: {USER_UPI_ID} • Live Sales & Delivery Control
+                Owner: {ADMIN_PHONE} • Connected UPI: {cfgUpiId || USER_UPI_ID} • Live Sales &amp; Delivery Control
               </div>
             </div>
           </div>
@@ -1389,7 +1529,7 @@ export const AdminDispatchModal: React.FC = () => {
                         </div>
                         <div className="text-[11px] font-mono text-emerald-200/80 flex flex-wrap gap-x-4 gap-y-1">
                           <span>Status: <strong>Confirmed by Founder</strong></span>
-                          <span>UPI ID: {USER_UPI_ID}</span>
+                          <span>UPI ID: {cfgUpiId || USER_UPI_ID}</span>
                         </div>
                       </div>
                     ) : selectedOrder.paymentStatus === 'FAILED' || selectedOrder.orderStatus === 'PAYMENT_FAILED' ? (
@@ -1442,7 +1582,7 @@ export const AdminDispatchModal: React.FC = () => {
                           </div>
                         </div>
                         <div className="text-[11px] text-amber-200/85 leading-relaxed">
-                          Received <strong>₹{selectedOrder.total}</strong> on <strong>{USER_UPI_ID}</strong>? Only you can confirm this order — tap below once you receive the money.
+                          Received <strong>₹{selectedOrder.total}</strong> on <strong>{cfgUpiId || USER_UPI_ID}</strong>? Only you can confirm this order — tap below once you receive the money.
                         </div>
 
                         <button
@@ -1898,6 +2038,115 @@ export const AdminDispatchModal: React.FC = () => {
         {/* ================= TAB 3: OWNER ALERTS & UPI BRIDGE ================= */}
         {activeTab === 'webhooks' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+            {/* UPI ID & SCANNER SETTINGS (RESOLVES BANK/QR LIMIT EXCEEDED) */}
+            <form
+              onSubmit={handleSaveUpiConfig}
+              className="bg-[#23201D] p-5 rounded-2xl border border-[#C5A880]/40 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <QrCode className="w-5 h-5 text-[#C5A880]" />
+                    <h4 className="font-serif text-lg font-bold text-white">
+                      UPI ID &amp; Scanner Settings (Fix &ldquo;Limit Exceeded&rdquo;)
+                    </h4>
+                  </div>
+                  <p className="text-xs text-[#E8DFD1]/80 mt-1 leading-relaxed">
+                    Personal UPI IDs (<code className="font-mono text-[#C5A880]">@okhdfcbank</code>) have daily NPCI P2P bank &amp; gallery-scan caps. Add a <strong>Business/Merchant UPI ID</strong> (GPay Business / Paytm Business) or a <strong>Backup UPI ID</strong> so customers never hit &ldquo;Limit Exceeded&rdquo;.
+                  </p>
+                </div>
+              </div>
+
+              {upiConfigError && (
+                <div className="p-3 bg-red-950/60 border border-red-500/40 rounded-xl text-xs text-red-200 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                  <span>{upiConfigError}</span>
+                </div>
+              )}
+
+              {upiConfigMsg && (
+                <div className="p-3 bg-emerald-950/60 border border-emerald-500/40 rounded-xl text-xs text-emerald-200 flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>{upiConfigMsg}</span>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#C5A880] mb-1">
+                    Primary UPI ID (Personal or Business Merchant) *
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgUpiId}
+                    onChange={e => setCfgUpiId(e.target.value)}
+                    placeholder="e.g. guddan1102@okhdfcbank or merchant@paytm"
+                    className="w-full px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white font-mono outline-none focus:border-[#C5A880]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#C5A880] mb-1">
+                    Account Holder / Store Name *
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgUpiName}
+                    onChange={e => setCfgUpiName(e.target.value)}
+                    placeholder="e.g. Ssanchi Agarwal or HAIROLOGY"
+                    className="w-full px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white outline-none focus:border-[#C5A880]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#E8DFD1] mb-1">
+                    Backup UPI ID (Shown as 1-Tap Fallback in Checkout)
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgBackupUpiId}
+                    onChange={e => setCfgBackupUpiId(e.target.value)}
+                    placeholder="e.g. secondaccount@ybl or business@okicici"
+                    className="w-full px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white font-mono outline-none focus:border-[#C5A880]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-[#E8DFD1] mb-1">
+                    Backup Account Name (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgBackupUpiName}
+                    onChange={e => setCfgBackupUpiName(e.target.value)}
+                    placeholder="e.g. HAIROLOGY Official"
+                    className="w-full px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white outline-none focus:border-[#C5A880]"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-[#E8DFD1] mb-1">
+                    UPI Mobile Number (Optional — lets customers pay via phone number in GPay/PhonePe)
+                  </label>
+                  <input
+                    type="text"
+                    value={cfgUpiMobileNumber}
+                    onChange={e => setCfgUpiMobileNumber(e.target.value)}
+                    placeholder="e.g. 8104559706"
+                    className="w-full px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white font-mono outline-none focus:border-[#C5A880]"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={isSavingUpiConfig}
+                className="px-4 py-2.5 bg-[#C5A880] hover:bg-[#B39265] text-[#121110] text-xs font-bold uppercase tracking-wider rounded-xl cursor-pointer transition-colors disabled:opacity-60"
+              >
+                {isSavingUpiConfig ? 'Saving UPI Settings...' : 'Save UPI & Scanner Settings'}
+              </button>
+            </form>
+
             <div className="bg-[#23201D] p-5 rounded-2xl border border-white/10">
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
@@ -1916,7 +2165,7 @@ export const AdminDispatchModal: React.FC = () => {
               </div>
 
               <p className="text-xs text-[#E8DFD1]/80 leading-relaxed mb-4">
-                Payments arrive directly on your connected UPI ID <code className="font-mono text-[#C5A880]">{USER_UPI_ID}</code>. Order alerts are formatted for your WhatsApp number <strong>{ADMIN_PHONE}</strong>. To enable silent background WhatsApp alerts on every new &amp; verified order, set <code className="font-mono text-[#C5A880]">CALLMEBOT_API_KEY</code> or <code className="font-mono text-[#C5A880]">WHATSAPP_WEBHOOK_URL</code> in your server environment.
+                Payments arrive directly on your connected UPI ID <code className="font-mono text-[#C5A880]">{cfgUpiId || USER_UPI_ID}</code>. Order alerts are formatted for your WhatsApp number <strong>{ADMIN_PHONE}</strong>. To enable silent background WhatsApp alerts on every new &amp; verified order, set <code className="font-mono text-[#C5A880]">CALLMEBOT_API_KEY</code> or <code className="font-mono text-[#C5A880]">WHATSAPP_WEBHOOK_URL</code> in your server environment.
               </p>
 
               <div className="bg-[#121110] p-4 rounded-xl border border-[#C5A880]/30 font-mono text-xs text-[#C5A880] space-y-1 select-all">
@@ -1978,9 +2227,9 @@ export const AdminDispatchModal: React.FC = () => {
               </div>
 
               <div className="bg-[#23201D] p-4 rounded-xl border border-white/10">
-                <div className="font-bold text-[#C5A880] mb-1">Connected UPI ID</div>
-                <div className="font-mono text-white text-sm">{USER_UPI_ID}</div>
-                <div className="text-[11px] text-[#8A7463] mt-1">Auto-fills cart amount on customer scan</div>
+                <div className="font-bold text-[#C5A880] mb-1">Active Storefront UPI ID</div>
+                <div className="font-mono text-white text-sm">{cfgUpiId || USER_UPI_ID}</div>
+                <div className="text-[11px] text-[#8A7463] mt-1">Open-amount static QR &amp; 1-tap Copy UPI ID (prevents Limit Exceeded)</div>
               </div>
             </div>
           </div>
