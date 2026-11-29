@@ -2229,7 +2229,7 @@ export const AdminDispatchModal: React.FC = () => {
               <div className="bg-[#23201D] p-4 rounded-xl border border-white/10">
                 <div className="font-bold text-[#C5A880] mb-1">Active Storefront UPI ID</div>
                 <div className="font-mono text-white text-sm">{cfgUpiId || USER_UPI_ID}</div>
-                <div className="text-[11px] text-[#8A7463] mt-1">Open-amount static QR &amp; 1-tap Copy UPI ID (prevents Limit Exceeded)</div>
+                <div className="text-[11px] text-[#8A7463] mt-1">Standard UPI QR &amp; app links auto-fill exact cart amount</div>
               </div>
             </div>
           </div>

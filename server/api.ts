@@ -597,7 +597,7 @@ export function attachApiRoutes(app: express.Express): void {
         nextOrders[existingIdx] = refreshedOrder;
         writeOrders(nextOrders);
         const activeCfg = getActivePaymentConfig();
-        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&cu=INR`;
+        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&am=${Math.round(total)}&cu=INR`;
         res.json({ order: refreshedOrder, upiId: activeCfg.upiId, upiDeepLink });
         return;
       }
@@ -636,7 +636,7 @@ export function attachApiRoutes(app: express.Express): void {
       };
 
       writeOrders([newOrder, ...orders]);
-      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&cu=INR`;
+      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&am=${Math.round(total)}&cu=INR`;
 
       res.json({
         order: newOrder,
