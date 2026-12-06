@@ -232,12 +232,13 @@ service cloud.firestore {
     function isValidPaymentConfig(data) {
       return data is map &&
         data.keys().hasAll(['upiId', 'upiName', 'updatedAt']) &&
-        data.keys().hasOnly(['upiId', 'upiName', 'backupUpiId', 'backupUpiName', 'upiMobileNumber', 'updatedAt']) &&
+        data.keys().hasOnly(['upiId', 'upiName', 'backupUpiId', 'backupUpiName', 'upiMobileNumber', 'qrMode', 'updatedAt']) &&
         data.upiId is string && data.upiId.size() >= 5 && data.upiId.size() <= 64 &&
         data.upiName is string && data.upiName.size() >= 2 && data.upiName.size() <= 80 &&
         (!('backupUpiId' in data) || (data.backupUpiId is string && data.backupUpiId.size() <= 64)) &&
         (!('backupUpiName' in data) || (data.backupUpiName is string && data.backupUpiName.size() <= 80)) &&
         (!('upiMobileNumber' in data) || (data.upiMobileNumber is string && data.upiMobileNumber.size() <= 20)) &&
+        (!('qrMode' in data) || (data.qrMode is string && data.qrMode in ['standard', 'auto_amount'])) &&
         data.updatedAt is timestamp;
     }
 

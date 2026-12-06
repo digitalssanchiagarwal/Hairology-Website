@@ -28,6 +28,7 @@ interface FounderConfig {
   backupUpiId?: string;
   backupUpiName?: string;
   upiMobileNumber?: string;
+  qrMode?: 'standard' | 'auto_amount';
 }
 
 function ensureDataDir(): void {
@@ -248,12 +249,15 @@ function getActivePaymentConfig() {
       : upiName;
   const upiMobileNumber =
     typeof cfg.upiMobileNumber === 'string' ? cfg.upiMobileNumber.trim().slice(0, 20) : '';
+  const qrMode: 'standard' | 'auto_amount' =
+    cfg.qrMode === 'auto_amount' ? 'auto_amount' : 'standard';
   return {
     upiId,
     upiName,
     backupUpiId,
     backupUpiName,
     upiMobileNumber,
+    qrMode,
     cardPaymentLink: getCardPaymentLink(),
   };
 }
@@ -518,6 +522,9 @@ export function attachApiRoutes(app: express.Express): void {
     const backupUpiId = typeof req.body?.backupUpiId === 'string' ? req.body.backupUpiId.trim().slice(0, 64) : undefined;
     const backupUpiName = typeof req.body?.backupUpiName === 'string' ? req.body.backupUpiName.trim().slice(0, 80) : undefined;
     const upiMobileNumber = typeof req.body?.upiMobileNumber === 'string' ? req.body.upiMobileNumber.trim().slice(0, 20) : undefined;
+    const rawQrMode = req.body?.qrMode;
+    const qrMode: 'standard' | 'auto_amount' | undefined =
+      rawQrMode === 'auto_amount' || rawQrMode === 'standard' ? rawQrMode : undefined;
 
     if (upiId && !upiId.includes('@')) {
       res.status(400).json({ error: 'Primary UPI ID must contain @ (e.g. yourname@okhdfcbank).' });
@@ -535,6 +542,7 @@ export function attachApiRoutes(app: express.Express): void {
     if (backupUpiId !== undefined) patch.backupUpiId = backupUpiId;
     if (backupUpiName !== undefined) patch.backupUpiName = backupUpiName;
     if (upiMobileNumber !== undefined) patch.upiMobileNumber = upiMobileNumber;
+    if (qrMode !== undefined) patch.qrMode = qrMode;
 
     writeFounderConfig(patch);
     res.json({ success: true, ...getActivePaymentConfig() });
@@ -597,7 +605,8 @@ export function attachApiRoutes(app: express.Express): void {
         nextOrders[existingIdx] = refreshedOrder;
         writeOrders(nextOrders);
         const activeCfg = getActivePaymentConfig();
-        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&am=${Math.round(total)}&cu=INR`;
+        const amountPart = activeCfg.qrMode === 'auto_amount' ? `&am=${Number(total).toFixed(2)}` : '';
+        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}${amountPart}&cu=INR`;
         res.json({ order: refreshedOrder, upiId: activeCfg.upiId, upiDeepLink });
         return;
       }
@@ -636,7 +645,8 @@ export function attachApiRoutes(app: express.Express): void {
       };
 
       writeOrders([newOrder, ...orders]);
-      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}&am=${Math.round(total)}&cu=INR`;
+      const amountPart = activeCfg.qrMode === 'auto_amount' ? `&am=${Number(total).toFixed(2)}` : '';
+      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}${amountPart}&cu=INR`;
 
       res.json({
         order: newOrder,

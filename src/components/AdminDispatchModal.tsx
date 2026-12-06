@@ -152,6 +152,7 @@ export const AdminDispatchModal: React.FC = () => {
   const [cfgBackupUpiId, setCfgBackupUpiId] = useState('');
   const [cfgBackupUpiName, setCfgBackupUpiName] = useState('');
   const [cfgUpiMobileNumber, setCfgUpiMobileNumber] = useState('');
+  const [cfgQrMode, setCfgQrMode] = useState<'standard' | 'auto_amount'>('standard');
   const [isSavingUpiConfig, setIsSavingUpiConfig] = useState(false);
   const [upiConfigMsg, setUpiConfigMsg] = useState<string | null>(null);
   const [upiConfigError, setUpiConfigError] = useState<string | null>(null);
@@ -243,6 +244,9 @@ export const AdminDispatchModal: React.FC = () => {
       );
       setCfgUpiMobileNumber(
         (typeof apiCfg?.upiMobileNumber === 'string' ? apiCfg.upiMobileNumber : '') || fsCfg?.upiMobileNumber || ''
+      );
+      setCfgQrMode(
+        apiCfg?.qrMode === 'auto_amount' || fsCfg?.qrMode === 'auto_amount' ? 'auto_amount' : 'standard'
       );
     });
     return () => {
@@ -619,6 +623,7 @@ export const AdminDispatchModal: React.FC = () => {
             backupUpiId: cleanBackupUpiId,
             backupUpiName: cleanBackupUpiName,
             upiMobileNumber: cleanMobile,
+            qrMode: cfgQrMode,
           }),
         });
         const data = await tryParseJson(res);
@@ -645,6 +650,7 @@ export const AdminDispatchModal: React.FC = () => {
           backupUpiId: cleanBackupUpiId,
           backupUpiName: cleanBackupUpiName,
           upiMobileNumber: cleanMobile,
+          qrMode: cfgQrMode,
         }).catch(() => {});
         savedSomewhere = true;
       }
@@ -2136,6 +2142,47 @@ export const AdminDispatchModal: React.FC = () => {
                     className="w-full px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white font-mono outline-none focus:border-[#C5A880]"
                   />
                 </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-semibold text-[#C5A880] mb-1.5">
+                    Scanner QR Mode
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setCfgQrMode('standard')}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        cfgQrMode === 'standard'
+                          ? 'bg-[#121110] border-[#C5A880] text-white'
+                          : 'bg-[#121110]/50 border-white/10 text-[#E8DFD1]/70 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="font-bold text-xs text-[#C5A880]">
+                        Standard Open-Amount QR (Recommended)
+                      </div>
+                      <div className="text-[11px] text-[#E8DFD1]/75 mt-0.5 leading-snug">
+                        Fixes scan failures &amp; &ldquo;Limit Exceeded&rdquo; on personal UPI IDs (@okhdfcbank).
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setCfgQrMode('auto_amount')}
+                      className={`p-3 rounded-xl border text-left transition-colors cursor-pointer ${
+                        cfgQrMode === 'auto_amount'
+                          ? 'bg-[#121110] border-[#C5A880] text-white'
+                          : 'bg-[#121110]/50 border-white/10 text-[#E8DFD1]/70 hover:border-white/25'
+                      }`}
+                    >
+                      <div className="font-bold text-xs text-white">
+                        Auto-Fill Exact Order Amount QR
+                      </div>
+                      <div className="text-[11px] text-[#E8DFD1]/75 mt-0.5 leading-snug">
+                        Only for Business/Merchant UPI IDs (GPay Business / Paytm Business).
+                      </div>
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <button
@@ -2229,7 +2276,11 @@ export const AdminDispatchModal: React.FC = () => {
               <div className="bg-[#23201D] p-4 rounded-xl border border-white/10">
                 <div className="font-bold text-[#C5A880] mb-1">Active Storefront UPI ID</div>
                 <div className="font-mono text-white text-sm">{cfgUpiId || USER_UPI_ID}</div>
-                <div className="text-[11px] text-[#8A7463] mt-1">Standard UPI QR &amp; app links auto-fill exact cart amount</div>
+                <div className="text-[11px] text-[#8A7463] mt-1">
+                  {cfgQrMode === 'auto_amount'
+                    ? 'Auto-Fill QR & app links pre-fill exact cart amount'
+                    : 'Open-Amount Standard UPI QR & app links prevent Limit Exceeded errors'}
+                </div>
               </div>
             </div>
           </div>

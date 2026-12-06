@@ -202,6 +202,10 @@
           "type": "string",
           "maxLength": 20
         },
+        "qrMode": {
+          "type": "string",
+          "enum": ["standard", "auto_amount"]
+        },
         "updatedAt": {
           "type": "string",
           "format": "date-time"

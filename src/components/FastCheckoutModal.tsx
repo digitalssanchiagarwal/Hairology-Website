@@ -18,7 +18,8 @@ import {
   Smartphone,
   Copy,
   RefreshCw,
-  Phone
+  Phone,
+  Download
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import {
@@ -67,8 +68,10 @@ export const FastCheckoutModal: React.FC = () => {
     backupUpiId: '',
     backupUpiName: '',
     upiMobileNumber: '',
+    qrMode: 'standard',
   });
   const [usingBackupUpi, setUsingBackupUpi] = useState(false);
+  const [useAutoFillQr, setUseAutoFillQr] = useState(false);
   const [standardQrUrl, setStandardQrUrl] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [copiedMobile, setCopiedMobile] = useState(false);
@@ -89,8 +92,12 @@ export const FastCheckoutModal: React.FC = () => {
       ? paymentConfig.backupUpiName?.trim() || paymentConfig.upiName || 'Ssanchi Agarwal'
       : paymentConfig.upiName || 'Ssanchi Agarwal';
 
-  // Standard NPCI UPI URI with automatic payment amount pre-filled
-  const baseUpiParams = `pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(activeUpiName)}&am=${grandTotal}&cu=INR`;
+  // Standard Open-Amount NPCI URI prevents personal P2P VPAs from triggering NPCI "Limit Exceeded" errors;
+  // Auto-Fill mode appends &am= when explicitly switched on or configured for a Business/Merchant VPA.
+  const baseUpiParams =
+    useAutoFillQr && grandTotal > 0
+      ? `pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(activeUpiName)}&am=${grandTotal.toFixed(2)}&cu=INR`
+      : `pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(activeUpiName)}&cu=INR`;
   const upiDeepLink = `upi://pay?${baseUpiParams}`;
 
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
@@ -144,13 +151,20 @@ export const FastCheckoutModal: React.FC = () => {
         apiCfg?.upiName ||
         'Ssanchi Agarwal';
 
+      const resolvedQrMode: 'standard' | 'auto_amount' =
+        apiCfg?.qrMode === 'auto_amount' || fsCfg?.qrMode === 'auto_amount'
+          ? 'auto_amount'
+          : 'standard';
+
       setPaymentConfig({
         upiId: resolvedUpiId,
         upiName: resolvedUpiName,
         backupUpiId: apiCfg?.backupUpiId || fsCfg?.backupUpiId || '',
         backupUpiName: apiCfg?.backupUpiName || fsCfg?.backupUpiName || '',
         upiMobileNumber: apiCfg?.upiMobileNumber || fsCfg?.upiMobileNumber || '',
+        qrMode: resolvedQrMode,
       });
+      setUseAutoFillQr(resolvedQrMode === 'auto_amount');
     };
 
     void loadPaymentConfig();
@@ -162,10 +176,10 @@ export const FastCheckoutModal: React.FC = () => {
   useEffect(() => {
     if (grandTotal <= 0) return;
     QRCode.toDataURL(upiDeepLink, {
-      width: 520,
-      margin: 2,
-      color: { dark: '#121110', light: '#FFFFFF' },
-      errorCorrectionLevel: 'M'
+      width: 600,
+      margin: 4,
+      color: { dark: '#000000', light: '#FFFFFF' },
+      errorCorrectionLevel: 'H'
     })
       .then(url => setStandardQrUrl(url))
       .catch(err => console.error('Failed to generate Standard UPI QR', err));
@@ -433,6 +447,54 @@ export const FastCheckoutModal: React.FC = () => {
     }
   };
 
+  const handleDownloadQrCard = () => {
+    if (!standardQrUrl) return;
+    void markPaymentInitiated('UPI_QR');
+
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 720;
+      canvas.height = 880;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      ctx.drawImage(img, 80, 40, 560, 560);
+
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#121110';
+      ctx.font = 'bold 28px sans-serif';
+      ctx.fillText(activeUpiName, canvas.width / 2, 650);
+
+      ctx.fillStyle = '#4B5563';
+      ctx.font = '24px monospace';
+      ctx.fillText(activeUpiId, canvas.width / 2, 695);
+
+      ctx.fillStyle = '#047857';
+      ctx.font = 'bold 34px sans-serif';
+      ctx.fillText(`Pay Amount: ₹${grandTotal}`, canvas.width / 2, 760);
+
+      ctx.fillStyle = '#6B7280';
+      ctx.font = '20px sans-serif';
+      ctx.fillText('HAIROLOGY · Scan in GPay, PhonePe, Paytm or BHIM', canvas.width / 2, 820);
+
+      const link = document.createElement('a');
+      link.href = canvas.toDataURL('image/png');
+      link.download = `hairology-upi-qr-${pendingOrder?.id || grandTotal}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      setUpiNotice(
+        `Clean QR saved! Open Google Pay, PhonePe, or Paytm -> Scan from Gallery, then pay ₹${grandTotal}.`
+      );
+    };
+    img.src = standardQrUrl;
+  };
+
   const handleUpiAppClick = (e: React.MouseEvent<HTMLAnchorElement>, appName: string) => {
     void markPaymentInitiated('UPI');
     navigator.clipboard?.writeText(activeUpiId).catch(() => {});
@@ -442,14 +504,18 @@ export const FastCheckoutModal: React.FC = () => {
       setCopiedUpi(true);
       setTimeout(() => setCopiedUpi(false), 3000);
       setUpiNotice(
-        `Scan the Standard UPI QR code above with ${appName} on your phone — ₹${grandTotal} fills in automatically.`
+        useAutoFillQr
+          ? `Scan the QR code above with ${appName} on your phone — ₹${grandTotal} fills in automatically.`
+          : `Scan the QR code above with ${appName} on your phone and enter ₹${grandTotal}.`
       );
       qrSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
 
     setUpiNotice(
-      `Opening ${appName} with ₹${grandTotal} auto-filled for ${activeUpiName}.`
+      useAutoFillQr
+        ? `Opening ${appName} with ₹${grandTotal} auto-filled for ${activeUpiName}.`
+        : `Opening ${appName} — enter ₹${grandTotal} to pay ${activeUpiName} (${activeUpiId}).`
     );
   };
 
@@ -469,6 +535,7 @@ export const FastCheckoutModal: React.FC = () => {
     setPaymentError(null);
     setUpiNotice(null);
     setUsingBackupUpi(false);
+    setUseAutoFillQr(paymentConfig.qrMode === 'auto_amount');
     setIsCreatingOrder(false);
     closeCheckout();
   };
@@ -825,7 +892,7 @@ export const FastCheckoutModal: React.FC = () => {
                 </button>
               </div>
 
-              {/* 1. STANDARD UPI QR SCANNER (AUTO-FILLS EXACT AMOUNT) */}
+              {/* 1. STANDARD UPI QR SCANNER */}
               <div ref={qrSectionRef} className="bg-white rounded-2xl border-2 border-[#121110] shadow-sm overflow-hidden p-4 sm:p-5 space-y-4">
                 <div className="flex items-center justify-between border-b border-[#E8DFD1] pb-2.5 gap-2">
                   <div className="flex items-center gap-2">
@@ -834,32 +901,72 @@ export const FastCheckoutModal: React.FC = () => {
                       1. Scan Standard UPI QR
                     </span>
                   </div>
-                  <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
-                    Auto-Fills ₹{grandTotal}
+                  <span className="text-[11px] font-semibold text-emerald-700 shrink-0 tabular-nums">
+                    {useAutoFillQr ? `Auto-Fills ₹${grandTotal}` : `Pay ₹${grandTotal}`}
                   </span>
                 </div>
 
                 <div className="flex flex-col items-center text-center space-y-3">
-                  <div className="relative p-3 bg-white rounded-2xl border-2 border-[#121110] shadow-md">
+                  <div className="bg-white rounded-2xl border border-[#D1C7B7] p-4 shadow-md flex flex-col items-center">
                     {standardQrUrl ? (
                       <img
                         src={standardQrUrl}
                         alt={`Standard UPI QR to pay ₹${grandTotal} to ${activeUpiId}`}
-                        className="w-56 h-56 sm:w-64 sm:h-64 object-contain rounded-lg"
+                        className="w-56 h-56 sm:w-64 sm:h-64 object-contain bg-white"
                       />
                     ) : (
                       <div className="w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center text-xs text-[#8A7463] font-mono">
                         Generating Standard UPI QR...
                       </div>
                     )}
-                    <span className="absolute -bottom-3 left-1/2 -translate-x-1/2 bg-[#121110] text-[#C5A880] text-[10px] font-mono font-bold px-3 py-1 rounded-full border border-[#C5A880]/40 whitespace-nowrap shadow tabular-nums">
-                      AUTO-FILL ₹{grandTotal}
-                    </span>
+                    <div className="mt-2 pt-2.5 border-t border-[#E8DFD1] w-full text-center space-y-0.5">
+                      <div className="text-xs font-bold text-[#121110]">{activeUpiName}</div>
+                      <div className="text-[11px] font-mono text-[#6B7280] select-all">{activeUpiId}</div>
+                      <div className="text-xs font-bold text-emerald-700 pt-0.5 tabular-nums">
+                        {useAutoFillQr ? `Amount: ₹${grandTotal}` : `Enter Amount: ₹${grandTotal}`}
+                      </div>
+                    </div>
                   </div>
 
-                  <p className="text-xs text-[#4B5563] leading-relaxed max-w-sm pt-2">
-                    Scan with Google Pay, PhonePe, Paytm, or BHIM — <strong>₹{grandTotal}</strong> is entered automatically.
+                  <p className="text-xs text-[#4B5563] leading-relaxed max-w-sm">
+                    {useAutoFillQr ? (
+                      <>
+                        Scan with Google Pay, PhonePe, Paytm, or BHIM — <strong>₹{grandTotal}</strong> fills automatically.
+                      </>
+                    ) : (
+                      <>
+                        Scan with Google Pay, PhonePe, Paytm, or BHIM and enter <strong>₹{grandTotal}</strong> (Open-amount QR prevents &ldquo;Limit Exceeded&rdquo; errors).
+                      </>
+                    )}
                   </p>
+
+                  <div className="w-full max-w-sm space-y-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={handleDownloadQrCard}
+                      disabled={!standardQrUrl}
+                      className="w-full py-2.5 px-3 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] border border-[#D1C7B7] rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Clean QR Code (For Gallery Scan)</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUseAutoFillQr(prev => !prev);
+                        setUpiNotice(null);
+                      }}
+                      className="w-full py-2 px-3 bg-white hover:bg-[#FAF7F2] text-[#6B7280] hover:text-[#121110] border border-[#E8DFD1] rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3 shrink-0" />
+                      <span>
+                        {useAutoFillQr
+                          ? 'Payment failing or showing Limit Exceeded? Switch to Open-Amount QR'
+                          : `Want auto-filled ₹${grandTotal}? Switch to Auto-Fill QR`}
+                      </span>
+                    </button>
+                  </div>
                 </div>
               </div>
 

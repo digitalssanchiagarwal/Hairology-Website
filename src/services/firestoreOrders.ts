@@ -498,6 +498,7 @@ export interface StorePaymentConfig {
   backupUpiId?: string;
   backupUpiName?: string;
   upiMobileNumber?: string;
+  qrMode?: 'standard' | 'auto_amount';
 }
 
 export async function fsGetPaymentConfig(): Promise<StorePaymentConfig | null> {
@@ -509,9 +510,12 @@ export async function fsGetPaymentConfig(): Promise<StorePaymentConfig | null> {
     const upiId = typeof d.upiId === 'string' ? d.upiId.trim() : '';
     const upiName = typeof d.upiName === 'string' ? d.upiName.trim() : '';
     if (!upiId || !upiName) return null;
+    const qrMode: StorePaymentConfig['qrMode'] =
+      d.qrMode === 'auto_amount' ? 'auto_amount' : 'standard';
     return {
       upiId,
       upiName,
+      qrMode,
       ...(typeof d.backupUpiId === 'string' && d.backupUpiId.trim() ? { backupUpiId: d.backupUpiId.trim() } : {}),
       ...(typeof d.backupUpiName === 'string' && d.backupUpiName.trim()
         ? { backupUpiName: d.backupUpiName.trim() }
@@ -531,6 +535,7 @@ export async function fsSavePaymentConfig(cfg: StorePaymentConfig): Promise<void
     const payload: Record<string, unknown> = {
       upiId: clampString(cfg.upiId, 'guddan1102@okhdfcbank', 5, 64),
       upiName: clampString(cfg.upiName, 'Ssanchi Agarwal', 2, 80),
+      qrMode: cfg.qrMode === 'auto_amount' ? 'auto_amount' : 'standard',
       updatedAt: serverTimestamp(),
     };
     if (cfg.backupUpiId?.trim()) {
