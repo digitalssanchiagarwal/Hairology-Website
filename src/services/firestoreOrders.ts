@@ -495,7 +495,7 @@ export async function fsUpdateDeliveryStatus(
   }
 }
 
-export async function fsDeleteUnpaidOrder(orderId: string): Promise<void> {
+export async function fsDeleteOrder(orderId: string): Promise<void> {
   const path = `orders/${orderId}`;
   try {
     const batch = writeBatch(db);
@@ -505,6 +505,10 @@ export async function fsDeleteUnpaidOrder(orderId: string): Promise<void> {
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
+}
+
+export async function fsDeleteUnpaidOrder(orderId: string): Promise<void> {
+  return fsDeleteOrder(orderId);
 }
 
 export async function fsClearAllUnpaidOrders(unpaidIds: string[]): Promise<void> {

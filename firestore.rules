@@ -174,8 +174,8 @@ service cloud.firestore {
           )
         );
 
-      // Only unpaid/abandoned orders can be dismissed; verified PAID orders cannot be deleted
-      allow delete: if isValidId(orderId) && isAdmin() && existing().paymentStatus != 'PAID';
+      // Authorized founders (admins) may delete any order (including confirmed PAID orders)
+      allow delete: if isValidId(orderId) && isAdmin();
     }
 
     // ================= PUBLIC ORDER STATUS MIRROR (ZERO PII) =================
@@ -226,7 +226,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidId(orderId) && isAdmin() && existing().paymentStatus != 'PAID';
+      allow delete: if isValidId(orderId) && isAdmin();
     }
 
     function isValidPaymentConfig(data) {

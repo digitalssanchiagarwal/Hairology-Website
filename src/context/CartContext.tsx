@@ -9,6 +9,7 @@ import {
   fsConfirmOrderPaid,
   fsMarkOrderFailed,
   fsUpdateDeliveryStatus,
+  fsDeleteOrder,
   fsDeleteUnpaidOrder,
   fsClearAllUnpaidOrders,
   fsCreateManualOrder,
@@ -129,6 +130,10 @@ interface CartContextType {
     founderAuth: FounderAuthHeaders
   ) => Promise<{ ok: boolean; order?: Order; message?: string }>;
   founderResetAllOrders: (
+    founderAuth: FounderAuthHeaders
+  ) => Promise<{ ok: boolean; message?: string }>;
+  founderDeleteOrder: (
+    orderId: string,
     founderAuth: FounderAuthHeaders
   ) => Promise<{ ok: boolean; message?: string }>;
   founderDeleteUnpaidOrder: (
@@ -328,6 +333,12 @@ function addPurgedIdsAndCleanStorage(ids: string[]): Set<string> {
     // ignore
   }
   return purgeSet;
+}
+
+function appendPurgedOrderId(id: string): Set<string> {
+  const merged = readPurgedIds();
+  if (id.trim()) merged.add(id.trim());
+  return addPurgedIdsAndCleanStorage(Array.from(merged));
 }
 
 function removePurgedId(id: string): void {
@@ -1295,11 +1306,59 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const founderDeleteOrder = useCallback(
+    async (orderId: string, founderAuth: FounderAuthHeaders): Promise<{ ok: boolean; message?: string }> => {
+      const target = ordersRef.current.find(o => o.id === orderId) || firestoreMapRef.current.get(orderId);
+      const wasPaid = target?.paymentStatus === 'PAID';
+      appendPurgedOrderId(orderId);
+      addDismissedIds([orderId]);
+
+      if (isCloudSyncActiveRef.current && firestoreMapRef.current.has(orderId)) {
+        try {
+          await fsDeleteOrder(orderId);
+          firestoreMapRef.current.delete(orderId);
+        } catch (err) {
+          console.error('Firestore delete order error:', err);
+          return { ok: false, message: 'Could not delete order from Firebase Cloud Sync.' };
+        }
+      }
+
+      try {
+        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+          method: 'DELETE',
+          headers: {
+            'x-founder-email': founderAuth.email,
+            'x-founder-code': founderAuth.code,
+          },
+        });
+        const data = await safeParseJson(res);
+        if (data && Array.isArray(data.purgedIds)) {
+          addPurgedIdsAndCleanStorage(
+            (data.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string')
+          );
+        }
+      } catch (err) {
+        console.warn('Delete order server notice:', err);
+      }
+
+      const nextOrders = ordersRef.current.filter(o => o.id !== orderId);
+      ordersRef.current = nextOrders;
+      setOrders(nextOrders);
+      return {
+        ok: true,
+        message: wasPaid
+          ? `Confirmed order #${orderId} permanently deleted across all panels.`
+          : `Order #${orderId} permanently deleted.`,
+      };
+    },
+    []
+  );
+
   const founderDeleteUnpaidOrder = useCallback(
     async (orderId: string, founderAuth: FounderAuthHeaders): Promise<{ ok: boolean; message?: string }> => {
       const target = ordersRef.current.find(o => o.id === orderId) || firestoreMapRef.current.get(orderId);
       if (target?.paymentStatus === 'PAID') {
-        return { ok: false, message: 'Safety block: Cannot delete a verified PAID customer order.' };
+        return { ok: false, message: 'Safety block: Cannot delete a verified PAID customer order from unpaid list.' };
       }
       addDismissedIds([orderId]);
 
@@ -1540,6 +1599,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         founderMarkPaymentFailed,
         founderCreateManualOrder,
         founderResetAllOrders,
+        founderDeleteOrder,
         founderDeleteUnpaidOrder,
         founderClearUnpaidOrders,
         isFirebaseConnected: isCloudSyncActive,

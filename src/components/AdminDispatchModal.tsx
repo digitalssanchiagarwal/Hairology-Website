@@ -109,6 +109,7 @@ export const AdminDispatchModal: React.FC = () => {
     founderVerifyUpiPayment,
     founderMarkPaymentFailed,
     founderCreateManualOrder,
+    founderDeleteOrder,
     founderDeleteUnpaidOrder,
     founderClearUnpaidOrders,
     isFirebaseConnected,
@@ -143,6 +144,8 @@ export const AdminDispatchModal: React.FC = () => {
   const [isVerifyingUtr, setIsVerifyingUtr] = useState(false);
   const [isMarkingFailed, setIsMarkingFailed] = useState(false);
   const [isDeletingUnpaid, setIsDeletingUnpaid] = useState(false);
+  const [isDeletingOrder, setIsDeletingOrder] = useState(false);
+  const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
   const [isClearingUnpaid, setIsClearingUnpaid] = useState(false);
   const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
   const [firebaseStatusMsg, setFirebaseStatusMsg] = useState<string | null>(null);
@@ -192,6 +195,7 @@ export const AdminDispatchModal: React.FC = () => {
     if (justVerifiedOrderId && justVerifiedOrderId !== orderId) {
       markWhatsappPromptDone(justVerifiedOrderId);
     }
+    setConfirmDeleteOrderId(null);
     setSelectedOrderId(orderId);
   };
 
@@ -609,6 +613,18 @@ export const AdminDispatchModal: React.FC = () => {
       setSelectedOrderId(null);
     }
     showToast(res.message || 'Removed non-paying visitor entry.');
+  };
+
+  const handleDeleteAnyOrder = async (orderId: string) => {
+    if (!savedCreds) return;
+    setIsDeletingOrder(true);
+    const res = await founderDeleteOrder(orderId, savedCreds);
+    setIsDeletingOrder(false);
+    setConfirmDeleteOrderId(null);
+    if (res.ok && selectedOrderId === orderId) {
+      setSelectedOrderId(null);
+    }
+    showToast(res.message || 'Order permanently deleted.');
   };
 
   const handleClearAllUnpaidOrders = async () => {
@@ -1704,18 +1720,58 @@ export const AdminDispatchModal: React.FC = () => {
 
                     {/* UPI PAYMENT VERIFICATION STATUS CARD */}
                     {selectedOrder.paymentStatus === 'PAID' ? (
-                      <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 space-y-1 text-xs">
-                        <div className="flex items-center justify-between text-emerald-300 font-bold">
+                      <div className="p-3.5 rounded-xl bg-emerald-950/40 border border-emerald-500/40 space-y-2 text-xs">
+                        <div className="flex items-center justify-between text-emerald-300 font-bold gap-2 flex-wrap">
                           <span className="flex items-center gap-1.5">
                             <ShieldCheck className="w-4 h-4 text-emerald-400" />
                             <span>UPI Payment Verified &amp; Confirmed</span>
                           </span>
-                          <span className="text-[10px] font-mono bg-emerald-900/70 px-2 py-0.5 rounded">PAID</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-[10px] font-mono bg-emerald-900/70 px-2 py-0.5 rounded">PAID</span>
+                            {confirmDeleteOrderId !== selectedOrder.id && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(selectedOrder.id)}
+                                disabled={isDeletingOrder}
+                                className="px-2 py-0.5 bg-red-950/70 hover:bg-red-900/80 text-red-200 border border-red-500/40 rounded text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1 transition-colors"
+                                title="Delete this confirmed order permanently"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete Order</span>
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="text-[11px] font-mono text-emerald-200/80 flex flex-wrap gap-x-4 gap-y-1">
                           <span>Status: <strong>Confirmed by Founder</strong></span>
                           <span>UPI ID: {cfgUpiId || USER_UPI_ID}</span>
                         </div>
+                        {confirmDeleteOrderId === selectedOrder.id && (
+                          <div className="pt-2 mt-1 border-t border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-red-950/50 rounded-lg p-2.5">
+                            <span className="text-[11px] text-red-200 font-medium">
+                              Delete confirmed order <strong>#{selectedOrder.id}</strong> permanently?
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(null)}
+                                disabled={isDeletingOrder}
+                                className="px-2.5 py-1 bg-[#121110] hover:bg-[#23201D] text-[#E8DFD1] border border-white/15 rounded-lg text-[10px] font-bold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAnyOrder(selectedOrder.id)}
+                                disabled={isDeletingOrder}
+                                className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>{isDeletingOrder ? 'Deleting...' : 'Yes, Delete'}</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     ) : selectedOrder.paymentStatus === 'FAILED' || selectedOrder.orderStatus === 'PAYMENT_FAILED' ? (
                       <div className="p-3.5 rounded-xl bg-red-950/40 border border-red-500/40 space-y-2 text-xs">

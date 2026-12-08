@@ -56,11 +56,14 @@ function ensureDataDir(): void {
 function readOrders(): Order[] {
   try {
     ensureDataDir();
+    const purgedSet = new Set(readPurgedOrderIds());
     let mainOrders: Order[] = [];
     if (fs.existsSync(ORDERS_FILE)) {
       const raw = fs.readFileSync(ORDERS_FILE, 'utf-8');
       const parsed = JSON.parse(raw);
-      mainOrders = Array.isArray(parsed) ? parsed : [];
+      mainOrders = Array.isArray(parsed)
+        ? (parsed as Order[]).filter(o => o && typeof o.id === 'string' && !purgedSet.has(o.id))
+        : [];
     }
 
     if (fs.existsSync(ORDERS_BACKUP_FILE)) {
@@ -68,12 +71,14 @@ function readOrders(): Order[] {
         const backupRaw = fs.readFileSync(ORDERS_BACKUP_FILE, 'utf-8');
         const backupParsed = JSON.parse(backupRaw);
         const backupPaid = Array.isArray(backupParsed)
-          ? (backupParsed as Order[]).filter(o => o && o.paymentStatus === 'PAID')
+          ? (backupParsed as Order[]).filter(
+              o => o && typeof o.id === 'string' && o.paymentStatus === 'PAID' && !purgedSet.has(o.id)
+            )
           : [];
         if (backupPaid.length > 0) {
           const map = new Map<string, Order>();
           for (const ord of mainOrders) {
-            if (ord && typeof ord.id === 'string') map.set(ord.id, ord);
+            if (ord && typeof ord.id === 'string' && !purgedSet.has(ord.id)) map.set(ord.id, ord);
           }
           let restored = false;
           for (const paidOrd of backupPaid) {
@@ -109,36 +114,36 @@ function readOrders(): Order[] {
 function writeOrders(orders: Order[]): void {
   try {
     ensureDataDir();
+    const purgedSet = new Set(readPurgedOrderIds());
+    const cleanOrders = orders.filter(o => o && typeof o.id === 'string' && !purgedSet.has(o.id));
     const tempFile = `${ORDERS_FILE}.tmp`;
-    fs.writeFileSync(tempFile, JSON.stringify(orders, null, 2), 'utf-8');
+    fs.writeFileSync(tempFile, JSON.stringify(cleanOrders, null, 2), 'utf-8');
     fs.renameSync(tempFile, ORDERS_FILE);
 
-    const paidOrders = orders.filter(o => o && o.paymentStatus === 'PAID');
-    if (paidOrders.length > 0) {
-      let existingBackup: Order[] = [];
-      if (fs.existsSync(ORDERS_BACKUP_FILE)) {
-        try {
-          const rawB = fs.readFileSync(ORDERS_BACKUP_FILE, 'utf-8');
-          const parsedB = JSON.parse(rawB);
-          if (Array.isArray(parsedB)) existingBackup = parsedB as Order[];
-        } catch {
-          // ignore
-        }
+    const paidOrders = cleanOrders.filter(o => o.paymentStatus === 'PAID');
+    let existingBackup: Order[] = [];
+    if (fs.existsSync(ORDERS_BACKUP_FILE)) {
+      try {
+        const rawB = fs.readFileSync(ORDERS_BACKUP_FILE, 'utf-8');
+        const parsedB = JSON.parse(rawB);
+        if (Array.isArray(parsedB)) existingBackup = parsedB as Order[];
+      } catch {
+        // ignore
       }
-      const backupMap = new Map<string, Order>();
-      for (const ord of [...existingBackup, ...paidOrders]) {
-        if (ord && typeof ord.id === 'string' && ord.paymentStatus === 'PAID') {
-          backupMap.set(ord.id, ord);
-        }
-      }
-      const backupTemp = `${ORDERS_BACKUP_FILE}.tmp`;
-      fs.writeFileSync(
-        backupTemp,
-        JSON.stringify(Array.from(backupMap.values()), null, 2),
-        'utf-8'
-      );
-      fs.renameSync(backupTemp, ORDERS_BACKUP_FILE);
     }
+    const backupMap = new Map<string, Order>();
+    for (const ord of [...existingBackup, ...paidOrders]) {
+      if (ord && typeof ord.id === 'string' && ord.paymentStatus === 'PAID' && !purgedSet.has(ord.id)) {
+        backupMap.set(ord.id, ord);
+      }
+    }
+    const backupTemp = `${ORDERS_BACKUP_FILE}.tmp`;
+    fs.writeFileSync(
+      backupTemp,
+      JSON.stringify(Array.from(backupMap.values()), null, 2),
+      'utf-8'
+    );
+    fs.renameSync(backupTemp, ORDERS_BACKUP_FILE);
   } catch (err) {
     console.error('Error writing orders file:', err);
   }
@@ -213,6 +218,15 @@ function readPurgedOrderIds(): string[] {
   return Array.isArray(cfg.purgedOrderIds)
     ? cfg.purgedOrderIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
     : [];
+}
+
+function addPurgedOrderId(id: string): string[] {
+  const clean = id.trim();
+  if (!clean) return readPurgedOrderIds();
+  const current = readPurgedOrderIds();
+  const next = Array.from(new Set([...current, clean])).slice(-500);
+  writeFounderConfig({ purgedOrderIds: next });
+  return next;
 }
 
 function removePurgedOrderId(id: string): void {
@@ -1168,17 +1182,13 @@ export function attachApiRoutes(app: express.Express): void {
     }
   });
 
-  // Founder-only delete a single unpaid/abandoned visitor row
+  // Founder-only delete any order (including confirmed PAID orders)
   app.delete('/api/orders/:id', requireFounderAuth, (req, res) => {
     try {
       const orderId = req.params.id;
-      const orders = readOrders();
-      const target = orders.find(o => o.id === orderId);
-      if (target && target.paymentStatus === 'PAID') {
-        res.status(400).json({ error: 'Safety block: Cannot delete a verified PAID customer order.' });
-        return;
-      }
+      const purgedIds = addPurgedOrderId(orderId);
       const dismissedIds = addDismissedIds([orderId]);
+      const orders = readOrders();
       const remaining = orders
         .filter(o => o.id !== orderId)
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
@@ -1188,10 +1198,11 @@ export function attachApiRoutes(app: express.Express): void {
         orders: remaining,
         analytics: computeOrderAnalytics(remaining),
         dismissedIds,
+        purgedIds,
       });
     } catch (err) {
-      console.error('Delete unpaid order error:', err);
-      res.status(500).json({ error: 'Unable to delete unpaid entry.' });
+      console.error('Delete order error:', err);
+      res.status(500).json({ error: 'Unable to delete order.' });
     }
   });
 }
