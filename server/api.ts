@@ -779,8 +779,16 @@ export function attachApiRoutes(app: express.Express): void {
   app.post('/api/orders/sync-cloud', requireFounderAuth, (req, res) => {
     try {
       const incomingOrders = Array.isArray(req.body?.orders) ? (req.body.orders as Order[]) : [];
-      const dismissedSet = new Set(readDismissedIds());
-      const purgedSet = new Set(readPurgedOrderIds());
+      const forceRestoreAll = req.body?.forceRestoreAll === true;
+      if (forceRestoreAll) {
+        ensureDataDir();
+        fs.writeFileSync(DISMISSED_FILE, JSON.stringify([], null, 2), 'utf-8');
+        if (readPurgedOrderIds().length > 0) {
+          writeFounderConfig({ purgedOrderIds: [] });
+        }
+      }
+      const dismissedSet = forceRestoreAll ? new Set<string>() : new Set(readDismissedIds());
+      const purgedSet = forceRestoreAll ? new Set<string>() : new Set(readPurgedOrderIds());
       const currentOrders = readOrders();
       const deliveryRank: Record<Order['orderStatus'], number> = {
         PAYMENT_FAILED: 0,
@@ -798,7 +806,7 @@ export function attachApiRoutes(app: express.Express): void {
       for (const ord of incomingOrders) {
         if (!ord || typeof ord.id !== 'string' || !ord.id) continue;
         if (purgedSet.has(ord.id)) continue;
-        if (ord.paymentStatus !== 'PAID' && dismissedSet.has(ord.id)) continue;
+        if (!forceRestoreAll && ord.paymentStatus !== 'PAID' && dismissedSet.has(ord.id)) continue;
         if (ord.paymentStatus === 'PAID') {
           removeDismissedIdFromDisk(ord.id);
         }
@@ -842,6 +850,14 @@ export function attachApiRoutes(app: express.Express): void {
 
       const isPaid = orderInput.paymentStatus === 'PAID';
       const nowIso = new Date().toISOString();
+      let resolvedCreatedAt = nowIso;
+      if (typeof orderInput.createdAt === 'string' && orderInput.createdAt.trim()) {
+        const raw = orderInput.createdAt.trim();
+        const candidate = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? new Date(`${raw}T12:00:00.000Z`) : new Date(raw);
+        if (!Number.isNaN(candidate.getTime())) {
+          resolvedCreatedAt = candidate.toISOString();
+        }
+      }
       const orderId = orderInput.id || `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
       removePurgedOrderId(orderId);
       const allowedMethods: Array<Order['paymentMethod']> = ['UPI_QR', 'UPI', 'CARD', 'NETBANKING'];
@@ -851,7 +867,7 @@ export function attachApiRoutes(app: express.Express): void {
 
       const newOrder: Order = {
         id: orderId,
-        createdAt: orderInput.createdAt || nowIso,
+        createdAt: resolvedCreatedAt,
         customerPhone: String(orderInput.customerPhone),
         deliveryAddress: {
           recipientName: String(orderInput.deliveryAddress.recipientName),
@@ -882,7 +898,7 @@ export function attachApiRoutes(app: express.Express): void {
           ? {
               gatewayTransactionId:
                 orderInput.gatewayTransactionId || `FOUNDER-CONFIRMED-${Date.now().toString().slice(-6)}`,
-              paymentVerifiedAt: orderInput.paymentVerifiedAt || nowIso,
+              paymentVerifiedAt: orderInput.paymentVerifiedAt || resolvedCreatedAt,
             }
           : {}),
       };

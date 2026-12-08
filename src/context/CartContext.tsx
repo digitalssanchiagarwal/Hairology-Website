@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import { CartItem, AppliedCoupon, Order, OrderAnalytics, ProductSalesMetric } from '../types';
 import { PRODUCTS, ADMIN_PHONE, USER_UPI_ID } from '../data/products';
-import { auth, isAuthorizedFounderUser } from '../firebase';
+import { auth, googleProvider, isAuthorizedFounderUser } from '../firebase';
 import {
+  fsFetchAllOrdersOnce,
   fsWatchAllOrders,
   fsConfirmOrderPaid,
   fsMarkOrderFailed,
@@ -123,6 +124,7 @@ interface CartContextType {
       total: number;
       utrRef?: string;
       paymentStatus: 'PAID' | 'PENDING';
+      orderDate?: string;
     },
     founderAuth: FounderAuthHeaders
   ) => Promise<{ ok: boolean; order?: Order; message?: string }>;
@@ -136,6 +138,18 @@ interface CartContextType {
   founderClearUnpaidOrders: (
     founderAuth: FounderAuthHeaders
   ) => Promise<{ ok: boolean; message?: string }>;
+  isFirebaseConnected: boolean;
+  firebaseUserEmail: string | null;
+  connectAndRetrieveFromFirebase: (
+    founderAuth?: FounderAuthHeaders
+  ) => Promise<{
+    ok: boolean;
+    totalCount: number;
+    paidCount: number;
+    pendingCount: number;
+    message: string;
+  }>;
+  disconnectFirebase: () => Promise<void>;
   recentAdminAlert: string | null;
   clearAdminAlert: () => void;
 }
@@ -282,38 +296,32 @@ function readPurgedIds(): Set<string> {
 }
 
 function addPurgedIdsAndCleanStorage(ids: string[]): Set<string> {
-  const current = readPurgedIds();
-  if (ids.length === 0) return current;
-  let changed = false;
-  for (const id of ids) {
-    if (id && !current.has(id)) {
-      current.add(id);
-      changed = true;
-    }
-  }
-  const purgeSet = new Set(current);
+  const purgeSet = new Set(ids.filter(id => typeof id === 'string' && id.trim().length > 0));
   try {
-    if (changed) {
-      localStorage.setItem(STORAGE_KEY_PURGED_IDS, JSON.stringify(Array.from(current)));
-    }
-    const orderKeys = [
-      STORAGE_KEY_ORDERS,
-      STORAGE_KEY_VERIFIED_ORDERS,
-      'hairology_orders',
-      'hairology_orders_v1',
-      'hairology_orders_v2',
-    ];
-    for (const key of orderKeys) {
-      const raw = localStorage.getItem(key);
-      if (!raw) continue;
-      const parsed = JSON.parse(raw);
-      if (!Array.isArray(parsed)) continue;
-      const filtered = parsed.filter(
-        (item: unknown) =>
-          !item || typeof item !== 'object' || typeof (item as { id?: unknown }).id !== 'string' || !purgeSet.has((item as { id: string }).id)
-      );
-      if (filtered.length !== parsed.length) {
-        localStorage.setItem(key, JSON.stringify(filtered));
+    localStorage.setItem(STORAGE_KEY_PURGED_IDS, JSON.stringify(Array.from(purgeSet)));
+    if (purgeSet.size > 0) {
+      const orderKeys = [
+        STORAGE_KEY_ORDERS,
+        STORAGE_KEY_VERIFIED_ORDERS,
+        'hairology_orders',
+        'hairology_orders_v1',
+        'hairology_orders_v2',
+      ];
+      for (const key of orderKeys) {
+        const raw = localStorage.getItem(key);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) continue;
+        const filtered = parsed.filter(
+          (item: unknown) =>
+            !item ||
+            typeof item !== 'object' ||
+            typeof (item as { id?: unknown }).id !== 'string' ||
+            !purgeSet.has((item as { id: string }).id)
+        );
+        if (filtered.length !== parsed.length) {
+          localStorage.setItem(key, JSON.stringify(filtered));
+        }
       }
     }
   } catch {
@@ -822,6 +830,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const purgedSet = readPurgedIds();
         const serverOrders = (data.orders as Order[]).filter(o => !purgedSet.has(o.id));
         if (isCloudSyncActiveRef.current) {
+          if (firestoreMapRef.current.size === 0) {
+            const fetched = await fsFetchAllOrdersOnce().catch(() => null);
+            if (fetched) {
+              firestoreMapRef.current = fetched.firestoreMap;
+            }
+          }
           const fsOrders = Array.from(firestoreMapRef.current.values()).filter(o => !purgedSet.has(o.id));
           const { merged, needsServerHeal } = mergeAuthoritativeOrders(
             [...fsOrders, ...serverOrders],
@@ -837,9 +851,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (needsFirestoreHeal.length > 0) {
             void fsSyncPaidOrdersToCloud(needsFirestoreHeal, firestoreMapRef.current).catch(() => {});
           }
-          if (needsServerHeal.length > 0 || fsOrders.some(o => o.paymentStatus === 'PAID')) {
-            const paidToSyncServer = merged.filter(o => o.paymentStatus === 'PAID');
-            if (paidToSyncServer.length > 0) {
+          const srvIdSet = new Set(serverOrders.map(o => o.id));
+          const fsHasNewPending = fsOrders.some(o => o.paymentStatus === 'PENDING' && !srvIdSet.has(o.id));
+          if (needsServerHeal.length > 0 || fsOrders.some(o => o.paymentStatus === 'PAID') || fsHasNewPending) {
+            if (merged.length > 0) {
               void fetch('/api/orders/sync-cloud', {
                 method: 'POST',
                 headers: {
@@ -847,7 +862,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   'x-founder-email': email,
                   'x-founder-code': code,
                 },
-                body: JSON.stringify({ orders: paidToSyncServer }),
+                body: JSON.stringify({ orders: merged }),
               }).catch(() => {});
             }
           }
@@ -1112,6 +1127,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         total: number;
         utrRef?: string;
         paymentStatus: 'PAID' | 'PENDING';
+        orderDate?: string;
       },
       founderAuth: FounderAuthHeaders
     ): Promise<{ ok: boolean; order?: Order; message?: string }> => {
@@ -1129,13 +1145,32 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       const isPaid = payload.paymentStatus === 'PAID';
-      const nowIso = new Date().toISOString();
+      const now = new Date();
+      const todayLocal = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      let orderTimestampIso = now.toISOString();
+      const rawDate = (payload.orderDate || '').trim();
+      if (rawDate) {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+          if (rawDate !== todayLocal) {
+            const candidate = new Date(`${rawDate}T12:00:00.000Z`);
+            if (!Number.isNaN(candidate.getTime())) {
+              orderTimestampIso = candidate.toISOString();
+            }
+          }
+        } else {
+          const parsed = new Date(rawDate);
+          if (!Number.isNaN(parsed.getTime())) {
+            orderTimestampIso = parsed.toISOString();
+          }
+        }
+      }
+
       const cleanPincode = (payload.pincode || '400001').replace(/\D/g, '').slice(0, 6).padEnd(6, '0');
       const effectiveRef = payload.utrRef?.trim() || (isPaid ? `UPI-RCVD-${Date.now().toString().slice(-6)}` : undefined);
 
       const newOrder: Order = {
         id: `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`,
-        createdAt: nowIso,
+        createdAt: orderTimestampIso,
         customerPhone: formattedPhone,
         deliveryAddress: {
           recipientName: cleanName,
@@ -1159,7 +1194,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...(isPaid
           ? {
               gatewayTransactionId: effectiveRef,
-              paymentVerifiedAt: nowIso,
+              paymentVerifiedAt: orderTimestampIso,
             }
           : {}),
       };
@@ -1334,6 +1369,127 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     []
   );
 
+  const connectAndRetrieveFromFirebase = useCallback(
+    async (
+      founderAuth?: FounderAuthHeaders
+    ): Promise<{
+      ok: boolean;
+      totalCount: number;
+      paidCount: number;
+      pendingCount: number;
+      message: string;
+    }> => {
+      try {
+        let user = auth.currentUser;
+        if (!user || !isAuthorizedFounderUser(user)) {
+          const cred = await signInWithPopup(auth, googleProvider);
+          user = cred.user;
+          setFirebaseUser(user);
+        }
+
+        if (!user || !isAuthorizedFounderUser(user)) {
+          await signOut(auth).catch(() => {});
+          setFirebaseUser(null);
+          return {
+            ok: false,
+            totalCount: 0,
+            paidCount: 0,
+            pendingCount: 0,
+            message: 'Please select digitalssanchiagarwal@gmail.com or guddan1102@gmail.com in Google Sign-In.',
+          };
+        }
+
+        // Clear local dismissed/purged filters so every awaiting & paid order in Firestore is retrieved
+        try {
+          localStorage.setItem(STORAGE_KEY_DISMISSED_IDS, JSON.stringify([]));
+          localStorage.setItem(STORAGE_KEY_PURGED_IDS, JSON.stringify([]));
+        } catch {
+          // ignore
+        }
+
+        const { orders: fsOrders, firestoreMap } = await fsFetchAllOrdersOnce();
+        firestoreMapRef.current = firestoreMap;
+
+        const { merged } = mergeAuthoritativeOrders(fsOrders, ordersRef.current);
+        ordersRef.current = merged;
+        setOrders(merged);
+
+        const needsFirestoreHeal = merged.filter(ord => {
+          if (ord.paymentStatus !== 'PAID') return false;
+          const fsOrd = firestoreMap.get(ord.id);
+          return !fsOrd || fsOrd.paymentStatus !== 'PAID' || DELIVERY_RANK[ord.orderStatus] > DELIVERY_RANK[fsOrd.orderStatus];
+        });
+        if (needsFirestoreHeal.length > 0) {
+          void fsSyncPaidOrdersToCloud(needsFirestoreHeal, firestoreMap).catch(() => {});
+        }
+
+        if (founderAuth && merged.length > 0) {
+          try {
+            const syncRes = await fetch('/api/orders/sync-cloud', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'x-founder-email': founderAuth.email,
+                'x-founder-code': founderAuth.code,
+              },
+              body: JSON.stringify({ orders: merged, forceRestoreAll: true }),
+            });
+            const syncData = await safeParseJson(syncRes);
+            if (syncRes.ok && syncData && Array.isArray(syncData.orders)) {
+              const { merged: afterSync } = mergeAuthoritativeOrders(
+                syncData.orders as Order[],
+                ordersRef.current
+              );
+              ordersRef.current = afterSync;
+              setOrders(afterSync);
+            }
+          } catch {
+            // ignore transient server sync failure
+          }
+        }
+
+        const paidCount = ordersRef.current.filter(o => o.paymentStatus === 'PAID').length;
+        const pendingCount = ordersRef.current.filter(
+          o => o.paymentStatus !== 'PAID' && o.paymentStatus !== 'FAILED' && o.orderStatus !== 'PAYMENT_FAILED'
+        ).length;
+
+        return {
+          ok: true,
+          totalCount: ordersRef.current.length,
+          paidCount,
+          pendingCount,
+          message: `Firebase connected! Retrieved ${ordersRef.current.length} orders (${paidCount} Paid, ${pendingCount} Awaiting Confirmation).`,
+        };
+      } catch (err) {
+        console.error('Firebase connect/retrieve error:', err);
+        const rawMsg = err instanceof Error ? err.message : 'Unable to connect to Firebase.';
+        const friendlyMsg = rawMsg.includes('popup-blocked')
+          ? 'Pop-up was blocked by browser. Please allow pop-ups for this site and tap Connect Firebase again.'
+          : rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')
+            ? 'Google Sign-In window was closed before completing login. Please try again.'
+            : 'Unable to retrieve orders from Firebase right now. Please try again.';
+        return {
+          ok: false,
+          totalCount: 0,
+          paidCount: 0,
+          pendingCount: 0,
+          message: friendlyMsg,
+        };
+      }
+    },
+    []
+  );
+
+  const disconnectFirebase = useCallback(async () => {
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+    setFirebaseUser(null);
+    firestoreMapRef.current = new Map();
+  }, []);
+
   const clearAdminAlert = () => setRecentAdminAlert(null);
 
   return (
@@ -1386,6 +1542,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         founderResetAllOrders,
         founderDeleteUnpaidOrder,
         founderClearUnpaidOrders,
+        isFirebaseConnected: isCloudSyncActive,
+        firebaseUserEmail: firebaseUser?.email || null,
+        connectAndRetrieveFromFirebase,
+        disconnectFirebase,
         recentAdminAlert,
         clearAdminAlert,
       }}

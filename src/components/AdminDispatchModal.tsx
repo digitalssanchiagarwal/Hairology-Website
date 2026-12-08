@@ -29,7 +29,9 @@ import {
   Trash2,
   Plus,
   QrCode,
-  Check
+  Check,
+  Cloud,
+  CloudOff
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { ADMIN_PHONE, PRODUCTS, USER_UPI_ID } from '../data/products';
@@ -68,6 +70,14 @@ function getStoredFounderCode(): string {
   return DEFAULT_STATIC_FOUNDER_CODE;
 }
 
+function getTodayDateInputValue(): string {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 async function tryParseJson(res: Response): Promise<Record<string, unknown> | null> {
   const ct = res.headers.get('content-type') || '';
   if (!ct.includes('application/json')) return null;
@@ -100,7 +110,11 @@ export const AdminDispatchModal: React.FC = () => {
     founderMarkPaymentFailed,
     founderCreateManualOrder,
     founderDeleteUnpaidOrder,
-    founderClearUnpaidOrders
+    founderClearUnpaidOrders,
+    isFirebaseConnected,
+    firebaseUserEmail,
+    connectAndRetrieveFromFirebase,
+    disconnectFirebase
   } = useCart();
 
   // Two-Step Authentication Gate State (Gmail -> Access Code)
@@ -130,6 +144,8 @@ export const AdminDispatchModal: React.FC = () => {
   const [isMarkingFailed, setIsMarkingFailed] = useState(false);
   const [isDeletingUnpaid, setIsDeletingUnpaid] = useState(false);
   const [isClearingUnpaid, setIsClearingUnpaid] = useState(false);
+  const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
+  const [firebaseStatusMsg, setFirebaseStatusMsg] = useState<string | null>(null);
   const [justVerifiedOrderId, setJustVerifiedOrderId] = useState<string | null>(null);
   const [whatsappPromptDoneIds, setWhatsappPromptDoneIds] = useState<string[]>(() =>
     readWhatsappPromptDoneIds()
@@ -143,6 +159,7 @@ export const AdminDispatchModal: React.FC = () => {
   const [manualPincode, setManualPincode] = useState('');
   const [manualProductId, setManualProductId] = useState(PRODUCTS[0]?.id || 'the-trio');
   const [manualAmount, setManualAmount] = useState(String(PRODUCTS[0]?.variants[0]?.price || 1299));
+  const [manualOrderDate, setManualOrderDate] = useState<string>(() => getTodayDateInputValue());
   const [isSavingManual, setIsSavingManual] = useState(false);
   const [manualFormError, setManualFormError] = useState<string | null>(null);
 
@@ -484,6 +501,32 @@ export const AdminDispatchModal: React.FC = () => {
       setApiLoadError(res.error || 'Could not refresh orders.');
       showToast(res.error || 'Could not refresh orders.');
     }
+  };
+
+  const handleConnectAndRetrieveFirebase = async () => {
+    setIsConnectingFirebase(true);
+    setFirebaseStatusMsg(null);
+    const res = await connectAndRetrieveFromFirebase(savedCreds || undefined);
+    setIsConnectingFirebase(false);
+    if (res.ok) {
+      setApiLoadError(null);
+      setFirebaseStatusMsg(res.message);
+      showToast(res.message, 5000);
+      if (res.pendingCount > 0 && res.paidCount === 0) {
+        setStatusFilter('PENDING');
+      } else if (res.pendingCount > 0) {
+        setStatusFilter('ALL');
+      }
+    } else {
+      setFirebaseStatusMsg(res.message);
+      showToast(res.message, 5000);
+    }
+  };
+
+  const handleDisconnectFirebase = async () => {
+    await disconnectFirebase();
+    setFirebaseStatusMsg(null);
+    showToast('Firebase Google sync disconnected.');
   };
 
   const visibleOrders = orders;
@@ -978,6 +1021,31 @@ export const AdminDispatchModal: React.FC = () => {
 
             <button
               type="button"
+              onClick={handleConnectAndRetrieveFirebase}
+              disabled={isConnectingFirebase}
+              className={`px-2.5 py-1.5 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60 ${
+                isFirebaseConnected
+                  ? 'bg-emerald-950/60 hover:bg-emerald-900/70 text-emerald-300 border-emerald-500/40'
+                  : 'bg-[#C5A880]/15 hover:bg-[#C5A880]/25 text-[#C5A880] border-[#C5A880]/40'
+              }`}
+              title={
+                isFirebaseConnected
+                  ? 'Retrieve Latest Paid & Awaiting Orders from Firebase'
+                  : 'Connect Firebase & Retrieve All Previous Orders'
+              }
+            >
+              <Cloud className={`w-3.5 h-3.5 ${isConnectingFirebase ? 'animate-pulse' : ''}`} />
+              <span className="hidden sm:inline">
+                {isConnectingFirebase
+                  ? 'Syncing...'
+                  : isFirebaseConnected
+                    ? 'Retrieve Firebase'
+                    : 'Connect Firebase'}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleRefreshLiveOrders}
               disabled={isLoadingOrders}
               className="px-2.5 py-1.5 bg-[#23201D] hover:bg-[#322E2A] text-emerald-300 text-[11px] font-semibold rounded-lg border border-emerald-500/30 transition-colors cursor-pointer flex items-center gap-1.5"
@@ -1135,6 +1203,7 @@ export const AdminDispatchModal: React.FC = () => {
                   ],
                   total: amountNum,
                   paymentStatus: 'PAID',
+                  orderDate: manualOrderDate || getTodayDateInputValue(),
                 },
                 savedCreds
               );
@@ -1147,10 +1216,16 @@ export const AdminDispatchModal: React.FC = () => {
                 setManualCity('');
                 setManualState('');
                 setManualPincode('');
+                setManualOrderDate(getTodayDateInputValue());
                 setOrderSearchQuery('');
                 setStatusFilter('PAID');
                 setSelectedOrderId(res.order.id);
-                showToast(`Order #${res.order.id} saved & synced across all panels!`);
+                const formattedOrderDate = new Date(res.order.createdAt).toLocaleDateString('en-IN', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                });
+                showToast(`Order #${res.order.id} saved for ${formattedOrderDate} & synced across all panels!`);
               } else {
                 setManualFormError(res.message || 'Please check customer name, 10-digit phone, and amount.');
               }
@@ -1174,7 +1249,7 @@ export const AdminDispatchModal: React.FC = () => {
                 {manualFormError}
               </div>
             )}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
               <input
                 type="text"
                 required
@@ -1191,6 +1266,18 @@ export const AdminDispatchModal: React.FC = () => {
                 placeholder="10-Digit Mobile Number *"
                 className="px-3 py-2 bg-[#121110] border border-white/15 rounded-lg text-white font-mono outline-none focus:border-[#C5A880]"
               />
+              <label className="flex items-center gap-2 px-3 py-1.5 bg-[#121110] border border-[#C5A880]/40 rounded-lg focus-within:border-[#C5A880]">
+                <span className="text-[10px] text-[#C5A880] font-bold uppercase shrink-0">Date *</span>
+                <input
+                  type="date"
+                  required
+                  value={manualOrderDate}
+                  onChange={e => setManualOrderDate(e.target.value)}
+                  aria-label="Order Date"
+                  title="Order Date (order will be added on this exact date)"
+                  className="w-full bg-transparent text-white font-mono outline-none [color-scheme:dark]"
+                />
+              </label>
               <div className="flex gap-2">
                 <select
                   value={manualProductId}
@@ -1273,6 +1360,82 @@ export const AdminDispatchModal: React.FC = () => {
         {/* ================= TAB 1: EXECUTIVE ANALYTICS + CUSTOMER ORDERS & DELIVERY ================= */}
         {activeTab === 'orders' && (
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-5">
+
+            {/* FIREBASE CLOUD SYNC & ORDER RETRIEVAL BAR */}
+            {!isFirebaseConnected ? (
+              <div className="p-3.5 bg-[#23201D] rounded-2xl border border-[#C5A880]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-8 h-8 rounded-xl bg-[#C5A880]/15 text-[#C5A880] flex items-center justify-center shrink-0 mt-0.5">
+                    <Cloud className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <div className="font-bold text-white flex items-center gap-2 flex-wrap">
+                      <span>Firebase Cloud Sync &amp; Order Retrieval</span>
+                    </div>
+                    <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
+                      Connect with <span className="font-mono text-[#C5A880]">digitalssanchiagarwal@gmail.com</span> or{' '}
+                      <span className="font-mono text-[#C5A880]">guddan1102@gmail.com</span> to retrieve all previous Paid &amp; Awaiting orders from Firebase and keep every panel synced.
+                    </p>
+                    {firebaseStatusMsg && (
+                      <div className="text-[11px] text-amber-300 mt-1 font-medium">
+                        {firebaseStatusMsg}
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleConnectAndRetrieveFirebase}
+                  disabled={isConnectingFirebase}
+                  className="px-4 py-2 bg-[#C5A880] hover:bg-[#d4b993] text-[#121110] font-bold rounded-xl text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 shrink-0 disabled:opacity-60"
+                >
+                  <Cloud className="w-3.5 h-3.5" />
+                  <span>
+                    {isConnectingFirebase
+                      ? 'Connecting Firebase...'
+                      : 'Connect Firebase & Retrieve All Orders'}
+                  </span>
+                </button>
+              </div>
+            ) : (
+              <div className="p-3 bg-emerald-950/35 rounded-2xl border border-emerald-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <Cloud className="w-4 h-4 text-emerald-300 shrink-0" />
+                  <div>
+                    <span className="font-bold text-emerald-200">
+                      Firebase Connected: {firebaseUserEmail}
+                    </span>
+                    <span className="text-emerald-300/80 ml-2 text-[11px]">
+                      • Live Sync Active
+                    </span>
+                    {firebaseStatusMsg && (
+                      <div className="text-[11px] text-emerald-300 mt-0.5">{firebaseStatusMsg}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleConnectAndRetrieveFirebase}
+                    disabled={isConnectingFirebase}
+                    className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-lg text-[11px] transition-colors cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${isConnectingFirebase ? 'animate-spin' : ''}`} />
+                    <span>{isConnectingFirebase ? 'Retrieving...' : 'Retrieve All Orders'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDisconnectFirebase}
+                    className="px-2.5 py-1.5 bg-[#121110]/70 hover:bg-red-950/50 text-[#E8DFD1]/70 hover:text-red-300 border border-white/10 hover:border-red-500/30 rounded-lg text-[11px] font-semibold transition-colors cursor-pointer flex items-center gap-1"
+                    title="Disconnect Firebase Google Session"
+                  >
+                    <CloudOff className="w-3 h-3" />
+                    <span>Disconnect</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* 5 PAID-ONLY EXECUTIVE KPI SUMMARY CARDS */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -1489,8 +1652,17 @@ export const AdminDispatchModal: React.FC = () => {
                           </span>
                         </div>
 
-                        <div className="text-[10px] text-[#8A7463] mt-1 truncate">
-                          {ord.items.map(i => `${i.quantity}x ${i.productName}`).join(', ')}
+                        <div className="flex items-center justify-between gap-2 text-[10px] text-[#8A7463] mt-1">
+                          <span className="truncate">
+                            {ord.items.map(i => `${i.quantity}x ${i.productName}`).join(', ')}
+                          </span>
+                          <span className="font-mono text-[#E8DFD1]/70 shrink-0">
+                            {new Date(ord.createdAt).toLocaleDateString('en-IN', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </span>
                         </div>
                       </div>
                     ))}

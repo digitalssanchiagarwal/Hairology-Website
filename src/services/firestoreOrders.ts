@@ -2,6 +2,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
+  query,
+  limit,
   setDoc,
   onSnapshot,
   writeBatch,
@@ -31,8 +34,23 @@ function normalizePincode(val: unknown): string {
   return digits.length === 6 ? digits : '400001';
 }
 
-function sanitizeItems(items: CartItem[]): CartItem[] {
+function sanitizeItems(items: CartItem[], fallbackTotal = 1): CartItem[] {
   const source = Array.isArray(items) && items.length > 0 ? items.slice(0, 20) : [];
+  if (source.length === 0) {
+    const safePrice = Math.max(1, Number(fallbackTotal) || 1);
+    return [
+      {
+        productId: 'the-trio',
+        variantId: 'trio-full',
+        productName: 'Hairology Order Item',
+        variantLabel: 'Standard',
+        price: safePrice,
+        mrp: safePrice,
+        quantity: 1,
+        image: '/assets/aistudio/duo_hero.webp',
+      },
+    ];
+  }
   return source.map(it => ({
     productId: clampString(it.productId, 'the-duo', 1, 64),
     variantId: clampString(it.variantId, 'duo-full', 1, 64),
@@ -62,7 +80,7 @@ function buildOrderCreateDoc(order: Order) {
       state: clampString(order.deliveryAddress?.state, 'India', 2, 80),
       pincode: normalizePincode(order.deliveryAddress?.pincode),
     },
-    items: sanitizeItems(order.items),
+    items: sanitizeItems(order.items, order.total),
     subtotal: Math.max(0, Number(order.subtotal) || Number(order.total) || 1),
     discount: 0,
     shipping: Math.max(0, Number(order.shipping) || 0),
@@ -274,13 +292,38 @@ export function fsWatchOrderStatus(
   );
 }
 
+export async function fsFetchAllOrdersOnce(): Promise<{
+  orders: Order[];
+  firestoreMap: Map<string, Order>;
+}> {
+  const path = 'orders';
+  try {
+    const q = query(collection(db, 'orders'), limit(500));
+    const snapshot = await getDocs(q);
+    const fsMap = new Map<string, Order>();
+    const list: Order[] = [];
+    snapshot.forEach(docSnap => {
+      const parsed = parseFirestoreOrder(docSnap.data() as Record<string, unknown>, docSnap.id);
+      if (parsed.id) {
+        fsMap.set(parsed.id, parsed);
+        list.push(parsed);
+      }
+    });
+    list.sort((a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0));
+    return { orders: list, firestoreMap: fsMap };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
 export function fsWatchAllOrders(
   onOrders: (orders: Order[], firestoreMap: Map<string, Order>) => void,
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'orders';
+  const q = query(collection(db, 'orders'), limit(500));
   return onSnapshot(
-    collection(db, 'orders'),
+    q,
     snapshot => {
       const fsMap = new Map<string, Order>();
       const list: Order[] = [];
