@@ -29,6 +29,7 @@ interface FounderConfig {
   backupUpiName?: string;
   upiMobileNumber?: string;
   qrMode?: 'standard' | 'auto_amount';
+  purgedOrderIds?: string[];
 }
 
 function ensureDataDir(): void {
@@ -205,6 +206,20 @@ function writeFounderConfig(patch: Partial<FounderConfig>): void {
   const current = readFounderConfig();
   const next: FounderConfig = { ...current, ...patch };
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf-8');
+}
+
+function readPurgedOrderIds(): string[] {
+  const cfg = readFounderConfig();
+  return Array.isArray(cfg.purgedOrderIds)
+    ? cfg.purgedOrderIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+}
+
+function removePurgedOrderId(id: string): void {
+  const current = readPurgedOrderIds();
+  if (current.includes(id)) {
+    writeFounderConfig({ purgedOrderIds: current.filter(x => x !== id) });
+  }
 }
 
 function getFounderAccessCode(): string {
@@ -617,6 +632,7 @@ export function attachApiRoutes(app: express.Express): void {
       const activeCfg = getActivePaymentConfig();
       const randomNum = Math.floor(1000 + Math.random() * 9000);
       const orderId = `HR-2026-${randomNum}`;
+      removePurgedOrderId(orderId);
       const newOrder: Order = {
         id: orderId,
         createdAt: new Date().toISOString(),
@@ -743,6 +759,7 @@ export function attachApiRoutes(app: express.Express): void {
       orders,
       analytics,
       dismissedIds: readDismissedIds(),
+      purgedIds: readPurgedOrderIds(),
       cardPaymentLink: getCardPaymentLink(),
     });
   });
@@ -763,6 +780,7 @@ export function attachApiRoutes(app: express.Express): void {
     try {
       const incomingOrders = Array.isArray(req.body?.orders) ? (req.body.orders as Order[]) : [];
       const dismissedSet = new Set(readDismissedIds());
+      const purgedSet = new Set(readPurgedOrderIds());
       const currentOrders = readOrders();
       const deliveryRank: Record<Order['orderStatus'], number> = {
         PAYMENT_FAILED: 0,
@@ -779,6 +797,7 @@ export function attachApiRoutes(app: express.Express): void {
       }
       for (const ord of incomingOrders) {
         if (!ord || typeof ord.id !== 'string' || !ord.id) continue;
+        if (purgedSet.has(ord.id)) continue;
         if (ord.paymentStatus !== 'PAID' && dismissedSet.has(ord.id)) continue;
         if (ord.paymentStatus === 'PAID') {
           removeDismissedIdFromDisk(ord.id);
@@ -824,6 +843,7 @@ export function attachApiRoutes(app: express.Express): void {
       const isPaid = orderInput.paymentStatus === 'PAID';
       const nowIso = new Date().toISOString();
       const orderId = orderInput.id || `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      removePurgedOrderId(orderId);
       const allowedMethods: Array<Order['paymentMethod']> = ['UPI_QR', 'UPI', 'CARD', 'NETBANKING'];
       const chosenMethod: Order['paymentMethod'] = allowedMethods.includes(orderInput.paymentMethod as Order['paymentMethod'])
         ? (orderInput.paymentMethod as Order['paymentMethod'])
@@ -849,13 +869,20 @@ export function attachApiRoutes(app: express.Express): void {
         total: Number(orderInput.total),
         paymentMethod: chosenMethod,
         paymentStatus: isPaid ? 'PAID' : 'PENDING',
-        orderStatus: isPaid ? 'CONFIRMED' : 'PENDING_CONFIRMATION',
+        orderStatus: isPaid
+          ? (orderInput.orderStatus === 'DISPATCHED' ||
+            orderInput.orderStatus === 'OUT_FOR_DELIVERY' ||
+            orderInput.orderStatus === 'DELIVERED'
+              ? orderInput.orderStatus
+              : 'CONFIRMED')
+          : 'PENDING_CONFIRMATION',
         payerUpi: CONNECTED_UPI_ID,
         trackingNumber: orderInput.trackingNumber || `DELHIVERY-AWB-${Math.floor(100000000 + Math.random() * 900000000)}`,
         ...(isPaid
           ? {
-              gatewayTransactionId: `FOUNDER-CONFIRMED-${Date.now().toString().slice(-6)}`,
-              paymentVerifiedAt: nowIso,
+              gatewayTransactionId:
+                orderInput.gatewayTransactionId || `FOUNDER-CONFIRMED-${Date.now().toString().slice(-6)}`,
+              paymentVerifiedAt: orderInput.paymentVerifiedAt || nowIso,
             }
           : {}),
       };
@@ -942,15 +969,20 @@ export function attachApiRoutes(app: express.Express): void {
         return;
       }
 
+      const existingStatus = orders[idx].orderStatus;
+      const nextOrderStatus: Order['orderStatus'] =
+        existingStatus === 'DISPATCHED' ||
+        existingStatus === 'OUT_FOR_DELIVERY' ||
+        existingStatus === 'DELIVERED'
+          ? existingStatus
+          : 'CONFIRMED';
+
       orders[idx] = {
         ...orders[idx],
         paymentMethod: orders[idx].paymentMethod || 'UPI_QR',
         paymentStatus: 'PAID',
         paymentInitiated: true,
-        orderStatus:
-          orders[idx].orderStatus === 'PENDING_CONFIRMATION' || orders[idx].orderStatus === 'PAYMENT_FAILED'
-            ? 'CONFIRMED'
-            : orders[idx].orderStatus,
+        orderStatus: nextOrderStatus,
         gatewayTransactionId: orders[idx].gatewayTransactionId || confirmationRef,
         paymentVerifiedAt: orders[idx].paymentVerifiedAt || new Date().toISOString(),
         paymentFailureReason: undefined,

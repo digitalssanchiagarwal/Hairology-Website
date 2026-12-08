@@ -270,6 +270,10 @@ export const AdminDispatchModal: React.FC = () => {
       setCodeInput('');
       setEmailError(null);
       setCodeError(null);
+      setOrderSearchQuery('');
+      setStatusFilter('PAID');
+      setActiveTab('orders');
+      setSelectedOrderId(null);
     };
     resetGate();
     window.addEventListener('open-admin-portal', resetGate);
@@ -538,6 +542,7 @@ export const AdminDispatchModal: React.FC = () => {
       if (!whatsappPromptDoneIds.includes(orderId)) {
         setJustVerifiedOrderId(orderId);
       }
+      setOrderSearchQuery('');
       setStatusFilter('PAID');
       setSelectedOrderId(orderId);
     }
@@ -1142,6 +1147,7 @@ export const AdminDispatchModal: React.FC = () => {
                 setManualCity('');
                 setManualState('');
                 setManualPincode('');
+                setOrderSearchQuery('');
                 setStatusFilter('PAID');
                 setSelectedOrderId(res.order.id);
                 showToast(`Order #${res.order.id} saved & synced across all panels!`);
@@ -1351,6 +1357,7 @@ export const AdminDispatchModal: React.FC = () => {
                 {(
                   [
                     { key: 'PAID', label: `Paid Customers Only (${analytics.successfulPaymentsCount})` },
+                    { key: 'ALL', label: `All Orders (${orders.length})` },
                     { key: 'CONFIRMED', label: `Confirmed (${analytics.deliveryStatusBreakdown.CONFIRMED})` },
                     { key: 'DISPATCHED', label: `Dispatched (${analytics.deliveryStatusBreakdown.DISPATCHED})` },
                     { key: 'OUT_FOR_DELIVERY', label: `Out for Delivery (${analytics.deliveryStatusBreakdown.OUT_FOR_DELIVERY})` },

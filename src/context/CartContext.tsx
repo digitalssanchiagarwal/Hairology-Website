@@ -146,28 +146,90 @@ const STORAGE_KEY_CART = 'hairology_cart_items_v2';
 const STORAGE_KEY_ORDERS = 'hairology_orders_v3';
 const STORAGE_KEY_VERIFIED_ORDERS = 'hairology_verified_orders_forever_v1';
 const STORAGE_KEY_DISMISSED_IDS = 'hairology_dismissed_order_ids_v1';
+const STORAGE_KEY_PURGED_IDS = 'hairology_purged_order_ids_v1';
 
-function readVerifiedOrdersForever(): Order[] {
+function normalizeStoredOrder(raw: unknown): Order | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const o = raw as Order;
+  if (typeof o.id !== 'string' || !o.id.trim()) return null;
+  const upperPay = String(o.paymentStatus || '').toUpperCase();
+  const upperStatus = String(o.orderStatus || '').toUpperCase();
+  const isConfirmedPaid =
+    upperPay === 'PAID' ||
+    upperStatus === 'CONFIRMED' ||
+    upperStatus === 'DISPATCHED' ||
+    upperStatus === 'OUT_FOR_DELIVERY' ||
+    upperStatus === 'DELIVERED';
+  return {
+    ...o,
+    paymentStatus: isConfirmedPaid
+      ? 'PAID'
+      : upperPay === 'FAILED' || upperStatus === 'PAYMENT_FAILED'
+        ? 'FAILED'
+        : upperPay === 'REFUNDED'
+          ? 'REFUNDED'
+          : 'PENDING',
+    orderStatus:
+      upperStatus === 'CONFIRMED' ||
+      upperStatus === 'DISPATCHED' ||
+      upperStatus === 'OUT_FOR_DELIVERY' ||
+      upperStatus === 'DELIVERED' ||
+      upperStatus === 'PAYMENT_FAILED' ||
+      upperStatus === 'PENDING_CONFIRMATION'
+        ? (upperStatus as Order['orderStatus'])
+        : isConfirmedPaid
+          ? 'CONFIRMED'
+          : 'PENDING_CONFIRMATION',
+  };
+}
+
+function readOrdersFromStorageKey(key: string): Order[] {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY_VERIFIED_ORDERS);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as Order[]).filter(o => o && o.paymentStatus === 'PAID') : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map(normalizeStoredOrder).filter((x): x is Order => x !== null);
   } catch {
     return [];
   }
 }
 
+function readVerifiedOrdersForever(): Order[] {
+  const purgedIds = readPurgedIds();
+  const keys = [
+    STORAGE_KEY_VERIFIED_ORDERS,
+    STORAGE_KEY_ORDERS,
+    'hairology_orders',
+    'hairology_orders_v1',
+    'hairology_orders_v2',
+  ];
+  const map = new Map<string, Order>();
+  for (const k of keys) {
+    for (const ord of readOrdersFromStorageKey(k)) {
+      if (ord.paymentStatus === 'PAID' && !purgedIds.has(ord.id)) {
+        const prev = map.get(ord.id);
+        map.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
+      }
+    }
+  }
+  return Array.from(map.values());
+}
+
 function saveVerifiedOrdersForever(ordersList: Order[]): void {
   try {
+    const purgedIds = readPurgedIds();
     const existing = readVerifiedOrdersForever();
     const map = new Map<string, Order>();
-    for (const ord of [...existing, ...ordersList.filter(o => o && o.paymentStatus === 'PAID')]) {
+    for (const ord of [
+      ...existing,
+      ...ordersList.filter(o => o && o.paymentStatus === 'PAID' && !purgedIds.has(o.id)),
+    ]) {
       const prev = map.get(ord.id);
       map.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
     }
     const sorted = Array.from(map.values()).sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0)
     );
     localStorage.setItem(STORAGE_KEY_VERIFIED_ORDERS, JSON.stringify(sorted));
   } catch {
@@ -208,21 +270,84 @@ function removeDismissedId(id: string): void {
   }
 }
 
+function readPurgedIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_PURGED_IDS);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return new Set(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function addPurgedIdsAndCleanStorage(ids: string[]): Set<string> {
+  const current = readPurgedIds();
+  if (ids.length === 0) return current;
+  let changed = false;
+  for (const id of ids) {
+    if (id && !current.has(id)) {
+      current.add(id);
+      changed = true;
+    }
+  }
+  const purgeSet = new Set(current);
+  try {
+    if (changed) {
+      localStorage.setItem(STORAGE_KEY_PURGED_IDS, JSON.stringify(Array.from(current)));
+    }
+    const orderKeys = [
+      STORAGE_KEY_ORDERS,
+      STORAGE_KEY_VERIFIED_ORDERS,
+      'hairology_orders',
+      'hairology_orders_v1',
+      'hairology_orders_v2',
+    ];
+    for (const key of orderKeys) {
+      const raw = localStorage.getItem(key);
+      if (!raw) continue;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) continue;
+      const filtered = parsed.filter(
+        (item: unknown) =>
+          !item || typeof item !== 'object' || typeof (item as { id?: unknown }).id !== 'string' || !purgeSet.has((item as { id: string }).id)
+      );
+      if (filtered.length !== parsed.length) {
+        localStorage.setItem(key, JSON.stringify(filtered));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return purgeSet;
+}
+
+function removePurgedId(id: string): void {
+  try {
+    const current = readPurgedIds();
+    if (current.delete(id)) {
+      localStorage.setItem(STORAGE_KEY_PURGED_IDS, JSON.stringify(Array.from(current)));
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function mergeAuthoritativeOrders(
   authoritativeOrders: Order[],
   localOrders: Order[]
 ): { merged: Order[]; needsServerHeal: Order[] } {
   const verifiedForever = readVerifiedOrdersForever();
   const dismissedIds = readDismissedIds();
+  const purgedIds = readPurgedIds();
   const authMap = new Map<string, Order>();
-  for (const s of authoritativeOrders) {
-    if (s && typeof s.id === 'string') authMap.set(s.id, s);
-  }
-
   const combined = new Map<string, Order>();
   // Authoritative source (Firestore or API) dictates all orders, including PENDING/FAILED lifecycle.
-  for (const ord of authoritativeOrders) {
-    if (!ord || typeof ord.id !== 'string') continue;
+  for (const rawOrd of authoritativeOrders) {
+    const ord = normalizeStoredOrder(rawOrd);
+    if (!ord || purgedIds.has(ord.id)) continue;
+    const prevAuth = authMap.get(ord.id);
+    authMap.set(ord.id, prevAuth ? pickPreferredOrder(prevAuth, ord) : ord);
     const prev = combined.get(ord.id);
     combined.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
   }
@@ -230,20 +355,21 @@ function mergeAuthoritativeOrders(
   // Only PAID orders (plus very recent <2m client-only drafts not yet synced) may heal upward from localStorage;
   // dismissed/deleted PENDING orders are NEVER resurrected from localStorage across logins or devices.
   const twoMinutesAgo = Date.now() - 120_000;
-  for (const ord of [...localOrders, ...verifiedForever]) {
-    if (!ord || typeof ord.id !== 'string') continue;
+  for (const rawOrd of [...localOrders, ...verifiedForever]) {
+    const ord = normalizeStoredOrder(rawOrd);
+    if (!ord || purgedIds.has(ord.id)) continue;
     const isFreshClientDraft =
       ord.paymentStatus === 'PENDING' &&
       !dismissedIds.has(ord.id) &&
-      new Date(ord.createdAt).getTime() > twoMinutesAgo;
+      (new Date(ord.createdAt).getTime() || 0) > twoMinutesAgo;
     if (ord.paymentStatus !== 'PAID' && !isFreshClientDraft) continue;
     const prev = combined.get(ord.id);
     combined.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
   }
 
   const merged = Array.from(combined.values())
-    .filter(ord => ord.paymentStatus === 'PAID' || !dismissedIds.has(ord.id))
-    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    .filter(ord => !purgedIds.has(ord.id) && (ord.paymentStatus === 'PAID' || !dismissedIds.has(ord.id)))
+    .sort((a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0));
 
   saveVerifiedOrdersForever(merged);
 
@@ -397,22 +523,22 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [orders, setOrders] = useState<Order[]>(() => {
     try {
-      localStorage.removeItem('hairology_orders_v1');
-      localStorage.removeItem('hairology_orders_v2');
-      const saved = localStorage.getItem(STORAGE_KEY_ORDERS);
-      const parsed = saved ? JSON.parse(saved) : [];
-      const localList = Array.isArray(parsed) ? (parsed as Order[]) : [];
+      const legacyV0 = readOrdersFromStorageKey('hairology_orders').filter(o => o.paymentStatus === 'PAID');
+      const legacyV1 = readOrdersFromStorageKey('hairology_orders_v1').filter(o => o.paymentStatus === 'PAID');
+      const legacyV2 = readOrdersFromStorageKey('hairology_orders_v2').filter(o => o.paymentStatus === 'PAID');
+      const localList = readOrdersFromStorageKey(STORAGE_KEY_ORDERS);
       const verifiedForever = readVerifiedOrdersForever();
       const dismissedIds = readDismissedIds();
+      const purgedIds = readPurgedIds();
       const map = new Map<string, Order>();
-      for (const ord of [...localList, ...verifiedForever]) {
-        if (!ord || typeof ord.id !== 'string') continue;
+      for (const ord of [...legacyV0, ...legacyV1, ...legacyV2, ...localList, ...verifiedForever]) {
+        if (purgedIds.has(ord.id)) continue;
         const prev = map.get(ord.id);
         map.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
       }
       return Array.from(map.values())
-        .filter(ord => ord.paymentStatus === 'PAID' || !dismissedIds.has(ord.id))
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        .filter(ord => !purgedIds.has(ord.id) && (ord.paymentStatus === 'PAID' || !dismissedIds.has(ord.id)))
+        .sort((a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0));
     } catch {
       // fallback
     }
@@ -446,6 +572,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (cloudOrders, fsMap) => {
         firestoreMapRef.current = fsMap;
         const { merged, needsServerHeal } = mergeAuthoritativeOrders(cloudOrders, ordersRef.current);
+        ordersRef.current = merged;
         setOrders(merged);
         if (needsServerHeal.length > 0) {
           void fsSyncPaidOrdersToCloud(needsServerHeal, fsMap).catch(err => {
@@ -471,10 +598,62 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [items]);
 
+  const ordersChannelRef = useRef<BroadcastChannel | null>(null);
+  const skipNextBroadcastRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    if ('BroadcastChannel' in window) {
+      channel = new BroadcastChannel('hairology_orders_sync_v1');
+      ordersChannelRef.current = channel;
+      channel.onmessage = event => {
+        const incoming = (event.data as { orders?: unknown } | null)?.orders;
+        if (!Array.isArray(incoming)) return;
+        skipNextBroadcastRef.current = true;
+        const { merged } = mergeAuthoritativeOrders(incoming as Order[], ordersRef.current);
+        ordersRef.current = merged;
+        setOrders(merged);
+      };
+    }
+
+    const handleStorage = (e: StorageEvent) => {
+      if (e.key !== STORAGE_KEY_ORDERS && e.key !== STORAGE_KEY_VERIFIED_ORDERS) return;
+      if (!e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (!Array.isArray(parsed)) return;
+        skipNextBroadcastRef.current = true;
+        const { merged } = mergeAuthoritativeOrders(parsed as Order[], ordersRef.current);
+        ordersRef.current = merged;
+        setOrders(merged);
+      } catch {
+        // ignore invalid storage payload
+      }
+    };
+    window.addEventListener('storage', handleStorage);
+
+    return () => {
+      window.removeEventListener('storage', handleStorage);
+      if (channel) {
+        channel.close();
+        ordersChannelRef.current = null;
+      }
+    };
+  }, []);
+
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEY_ORDERS, JSON.stringify(orders));
+      const nextJson = JSON.stringify(orders);
+      if (localStorage.getItem(STORAGE_KEY_ORDERS) !== nextJson) {
+        localStorage.setItem(STORAGE_KEY_ORDERS, nextJson);
+      }
       saveVerifiedOrdersForever(orders);
+      if (skipNextBroadcastRef.current) {
+        skipNextBroadcastRef.current = false;
+      } else if (ordersChannelRef.current) {
+        ordersChannelRef.current.postMessage({ orders });
+      }
     } catch (e) {
       console.error(e);
     }
@@ -576,17 +755,21 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const upsertOrder = useCallback((order: Order) => {
     removeDismissedId(order.id);
+    removePurgedId(order.id);
     if (order.paymentStatus === 'PAID') {
       saveVerifiedOrdersForever([order]);
     }
     setOrders(prev => {
       const idx = prev.findIndex(o => o.id === order.id);
+      let next: Order[];
       if (idx > -1) {
-        const next = [...prev];
+        next = [...prev];
         next[idx] = pickPreferredOrder(prev[idx], order);
-        return next;
+      } else {
+        next = [order, ...prev];
       }
-      return [order, ...prev];
+      ordersRef.current = next;
+      return next;
     });
 
     if (order.paymentStatus === 'PAID') {
@@ -605,6 +788,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const fetchFounderOrders = useCallback(async (email: string, code: string): Promise<{ ok: boolean; error?: string }> => {
     try {
       const res = await fetch('/api/orders', {
+        cache: 'no-store',
         headers: {
           'x-founder-email': email,
           'x-founder-code': code,
@@ -627,21 +811,51 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const srvDismissed = (data.dismissedIds as unknown[]).filter((x): x is string => typeof x === 'string');
         addDismissedIds(srvDismissed);
       }
+      if (Array.isArray(data.purgedIds)) {
+        const srvPurged = (data.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string');
+        const purgeSet = addPurgedIdsAndCleanStorage(srvPurged);
+        if (purgeSet.size > 0) {
+          ordersRef.current = ordersRef.current.filter(o => !purgeSet.has(o.id));
+        }
+      }
       if (Array.isArray(data.orders)) {
-        const serverOrders = data.orders as Order[];
+        const purgedSet = readPurgedIds();
+        const serverOrders = (data.orders as Order[]).filter(o => !purgedSet.has(o.id));
         if (isCloudSyncActiveRef.current) {
-          const paidFromServer = serverOrders.filter(o => o && o.paymentStatus === 'PAID');
-          const { needsServerHeal } = mergeAuthoritativeOrders(
-            Array.from(firestoreMapRef.current.values()),
-            [...paidFromServer, ...ordersRef.current]
+          const fsOrders = Array.from(firestoreMapRef.current.values()).filter(o => !purgedSet.has(o.id));
+          const { merged, needsServerHeal } = mergeAuthoritativeOrders(
+            [...fsOrders, ...serverOrders],
+            ordersRef.current
           );
-          if (needsServerHeal.length > 0) {
-            void fsSyncPaidOrdersToCloud(needsServerHeal, firestoreMapRef.current).catch(() => {});
+          ordersRef.current = merged;
+          setOrders(merged);
+          const needsFirestoreHeal = merged.filter(ord => {
+            if (ord.paymentStatus !== 'PAID') return false;
+            const fsOrd = firestoreMapRef.current.get(ord.id);
+            return !fsOrd || fsOrd.paymentStatus !== 'PAID' || DELIVERY_RANK[ord.orderStatus] > DELIVERY_RANK[fsOrd.orderStatus];
+          });
+          if (needsFirestoreHeal.length > 0) {
+            void fsSyncPaidOrdersToCloud(needsFirestoreHeal, firestoreMapRef.current).catch(() => {});
+          }
+          if (needsServerHeal.length > 0 || fsOrders.some(o => o.paymentStatus === 'PAID')) {
+            const paidToSyncServer = merged.filter(o => o.paymentStatus === 'PAID');
+            if (paidToSyncServer.length > 0) {
+              void fetch('/api/orders/sync-cloud', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-founder-email': email,
+                  'x-founder-code': code,
+                },
+                body: JSON.stringify({ orders: paidToSyncServer }),
+              }).catch(() => {});
+            }
           }
           return { ok: true };
         }
 
         const { merged, needsServerHeal } = mergeAuthoritativeOrders(serverOrders, ordersRef.current);
+        ordersRef.current = merged;
         setOrders(merged);
 
         if (needsServerHeal.length > 0) {
@@ -661,6 +875,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 syncData.orders as Order[],
                 ordersRef.current
               );
+              ordersRef.current = afterSync;
               setOrders(afterSync);
             }
           } catch {
@@ -727,6 +942,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       setOrders(prev => {
         const next = prev.map(ord => (ord.id === orderId ? { ...ord, orderStatus: status } : ord));
+        ordersRef.current = next;
         saveVerifiedOrdersForever(next);
         return next;
       });
@@ -744,8 +960,43 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const effectiveRef = utrRef.trim() || `FOUNDER-CONFIRMED-${Date.now().toString().slice(-6)}`;
       const verifiedAtIso = new Date().toISOString();
       removeDismissedId(orderId);
+      removePurgedId(orderId);
 
       const targetOrder = ordersRef.current.find(o => o.id === orderId) || firestoreMapRef.current.get(orderId);
+
+      const confirmedLocalOrder: Order | undefined = targetOrder
+        ? {
+            ...targetOrder,
+            paymentStatus: 'PAID',
+            paymentInitiated: true,
+            orderStatus:
+              targetOrder.orderStatus === 'DISPATCHED' ||
+              targetOrder.orderStatus === 'OUT_FOR_DELIVERY' ||
+              targetOrder.orderStatus === 'DELIVERED'
+                ? targetOrder.orderStatus
+                : 'CONFIRMED',
+            gatewayTransactionId: targetOrder.gatewayTransactionId || effectiveRef,
+            paymentVerifiedAt: targetOrder.paymentVerifiedAt || verifiedAtIso,
+            paymentFailureReason: undefined,
+          }
+        : undefined;
+
+      // Optimistically update local state & verified storage immediately so polling never hides or reverts it
+      if (confirmedLocalOrder) {
+        saveVerifiedOrdersForever([confirmedLocalOrder]);
+        setOrders(prev => {
+          const exists = prev.some(o => o.id === orderId);
+          const next = exists
+            ? prev.map(ord => (ord.id === orderId ? confirmedLocalOrder : ord))
+            : [confirmedLocalOrder, ...prev];
+          const sorted = [...next].sort(
+            (a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0)
+          );
+          ordersRef.current = sorted;
+          saveVerifiedOrdersForever(sorted);
+          return sorted;
+        });
+      }
 
       if (isCloudSyncActiveRef.current && targetOrder) {
         try {
@@ -754,21 +1005,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           console.warn('Firestore confirm order notice:', err);
         }
       }
-
-      const confirmedLocalOrder: Order | undefined = targetOrder
-        ? {
-            ...targetOrder,
-            paymentStatus: 'PAID',
-            paymentInitiated: true,
-            orderStatus:
-              targetOrder.orderStatus === 'PENDING_CONFIRMATION' || targetOrder.orderStatus === 'PAYMENT_FAILED'
-                ? 'CONFIRMED'
-                : targetOrder.orderStatus,
-            gatewayTransactionId: targetOrder.gatewayTransactionId || effectiveRef,
-            paymentVerifiedAt: targetOrder.paymentVerifiedAt || verifiedAtIso,
-            paymentFailureReason: undefined,
-          }
-        : undefined;
 
       let serverSynced = false;
       try {
@@ -779,7 +1015,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             'x-founder-email': founderAuth.email,
             'x-founder-code': founderAuth.code,
           },
-          body: JSON.stringify({ order: targetOrder }),
+          body: JSON.stringify({ order: confirmedLocalOrder || targetOrder }),
         });
         const data = await safeParseJson(res);
         if (data !== null && res.ok) {
@@ -787,6 +1023,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const confirmedOrder = data.order as Order | undefined;
           if (confirmedOrder) {
             saveVerifiedOrdersForever([confirmedOrder]);
+          }
+          if (Array.isArray(data.orders)) {
+            const { merged } = mergeAuthoritativeOrders(data.orders as Order[], ordersRef.current);
+            ordersRef.current = merged;
+            setOrders(merged);
           }
         }
       } catch (err) {
@@ -809,30 +1050,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      setOrders(prev => {
-        const next = prev.map(ord =>
-          ord.id === orderId
-            ? {
-                ...ord,
-                paymentStatus: 'PAID' as const,
-                paymentInitiated: true,
-                orderStatus:
-                  ord.orderStatus === 'PENDING_CONFIRMATION' || ord.orderStatus === 'PAYMENT_FAILED'
-                    ? ('CONFIRMED' as const)
-                    : ord.orderStatus,
-                gatewayTransactionId: ord.gatewayTransactionId || effectiveRef,
-                paymentVerifiedAt: ord.paymentVerifiedAt || verifiedAtIso,
-                paymentFailureReason: undefined,
-              }
-            : ord
-        );
-        saveVerifiedOrdersForever(next);
-        return next;
-      });
-
       return {
         ok: true,
-        message: `Order #${orderId} confirmed PAID & synced across all your founder panels!`,
+        message: `Order #${orderId} confirmed PAID & visible under Paid Customers!`,
       };
     },
     []
@@ -944,17 +1164,27 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : {}),
       };
 
+      removePurgedId(newOrder.id);
+      // Immediately persist locally & update UI state so the added order never disappears
+      if (isPaid) {
+        saveVerifiedOrdersForever([newOrder]);
+      }
+      const optimisticNext = [newOrder, ...ordersRef.current.filter(o => o.id !== newOrder.id)].sort(
+        (a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0)
+      );
+      ordersRef.current = optimisticNext;
+      setOrders(optimisticNext);
+
       if (isCloudSyncActiveRef.current) {
         try {
           await fsCreateManualOrder(newOrder);
         } catch (err) {
-          console.error('Firestore manual order create error:', err);
-          return { ok: false, message: 'Could not save manual order to Cloud Sync.' };
+          console.warn('Firestore manual order create notice (saved locally/server):', err);
         }
       }
 
       try {
-        await fetch('/api/orders/manual', {
+        const res = await fetch('/api/orders/manual', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -963,12 +1193,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           },
           body: JSON.stringify({ order: newOrder }),
         });
+        const data = await safeParseJson(res);
+        if (data !== null && res.ok && Array.isArray(data.orders)) {
+          const { merged } = mergeAuthoritativeOrders(data.orders as Order[], ordersRef.current);
+          ordersRef.current = merged;
+          setOrders(merged);
+        }
       } catch (err) {
         console.warn('Manual order server fallback notice:', err);
       }
 
-      if (isPaid) saveVerifiedOrdersForever([newOrder]);
-      setOrders(prev => [newOrder, ...prev.filter(o => o.id !== newOrder.id)]);
       return {
         ok: true,
         order: newOrder,

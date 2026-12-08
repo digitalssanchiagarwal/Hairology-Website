@@ -120,27 +120,74 @@ function buildPublicStatusCreateDoc(order: Order) {
   return payload;
 }
 
-export function parseFirestoreOrder(raw: Record<string, unknown>): Order {
-  let createdAt = typeof raw.createdAtIso === 'string' ? raw.createdAtIso : '';
-  if (!createdAt && raw.createdAt instanceof Timestamp) {
-    createdAt = raw.createdAt.toDate().toISOString();
+function normalizeTimestampToIso(val: unknown): string {
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = new Date(val);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
   }
-  if (!createdAt) {
-    createdAt = new Date().toISOString();
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
   }
+  if (val && typeof val === 'object') {
+    const maybe = val as { toDate?: () => Date; seconds?: number };
+    if (typeof maybe.toDate === 'function') {
+      return maybe.toDate().toISOString();
+    }
+    if (typeof maybe.seconds === 'number') {
+      return new Date(maybe.seconds * 1000).toISOString();
+    }
+  }
+  return '';
+}
+
+export function parseFirestoreOrder(raw: Record<string, unknown>, docId = ''): Order {
+  const createdAt =
+    normalizeTimestampToIso(raw.createdAtIso) ||
+    normalizeTimestampToIso(raw.createdAt) ||
+    normalizeTimestampToIso(raw.paymentVerifiedAt) ||
+    new Date().toISOString();
 
   const addr = (raw.deliveryAddress || {}) as Record<string, unknown>;
+  const rawPaymentStatus = String(raw.paymentStatus || '').trim().toUpperCase();
+  const rawOrderStatus = String(raw.orderStatus || '').trim().toUpperCase();
+  const normalizedOrderStatus: Order['orderStatus'] =
+    rawOrderStatus === 'CONFIRMED' ||
+    rawOrderStatus === 'DISPATCHED' ||
+    rawOrderStatus === 'OUT_FOR_DELIVERY' ||
+    rawOrderStatus === 'DELIVERED' ||
+    rawOrderStatus === 'PAYMENT_FAILED' ||
+    rawOrderStatus === 'PENDING_CONFIRMATION'
+      ? (rawOrderStatus as Order['orderStatus'])
+      : rawPaymentStatus === 'PAID'
+        ? 'CONFIRMED'
+        : rawPaymentStatus === 'FAILED'
+          ? 'PAYMENT_FAILED'
+          : 'PENDING_CONFIRMATION';
+  const normalizedPaymentStatus: Order['paymentStatus'] =
+    rawPaymentStatus === 'PAID' ||
+    normalizedOrderStatus === 'CONFIRMED' ||
+    normalizedOrderStatus === 'DISPATCHED' ||
+    normalizedOrderStatus === 'OUT_FOR_DELIVERY' ||
+    normalizedOrderStatus === 'DELIVERED'
+      ? 'PAID'
+      : rawPaymentStatus === 'FAILED' || normalizedOrderStatus === 'PAYMENT_FAILED'
+        ? 'FAILED'
+        : rawPaymentStatus === 'REFUNDED'
+          ? 'REFUNDED'
+          : 'PENDING';
+
+  const fallbackPhone = String(raw.customerPhone || addr.phoneNumber || raw.phone || '');
   return {
-    id: String(raw.id || ''),
+    id: String(raw.id || raw.orderId || docId || ''),
     createdAt,
-    customerPhone: String(raw.customerPhone || addr.phoneNumber || ''),
+    customerPhone: fallbackPhone,
     deliveryAddress: {
-      recipientName: String(addr.recipientName || ''),
-      phoneNumber: String(addr.phoneNumber || raw.customerPhone || ''),
-      streetAddress: String(addr.streetAddress || ''),
-      city: String(addr.city || ''),
-      state: String(addr.state || ''),
-      pincode: String(addr.pincode || ''),
+      recipientName: String(addr.recipientName || raw.customerName || raw.recipientName || 'Customer'),
+      phoneNumber: String(addr.phoneNumber || fallbackPhone),
+      streetAddress: String(addr.streetAddress || raw.streetAddress || ''),
+      city: String(addr.city || raw.city || ''),
+      state: String(addr.state || raw.state || ''),
+      pincode: String(addr.pincode || raw.pincode || ''),
     },
     items: Array.isArray(raw.items) ? (raw.items as CartItem[]) : [],
     subtotal: Number(raw.subtotal ?? raw.total ?? 0),
@@ -149,8 +196,8 @@ export function parseFirestoreOrder(raw: Record<string, unknown>): Order {
     codFee: Number(raw.codFee ?? 0),
     total: Number(raw.total ?? 0),
     paymentMethod: raw.paymentMethod === 'UPI' ? 'UPI' : 'UPI_QR',
-    paymentStatus: (raw.paymentStatus as Order['paymentStatus']) || 'PENDING',
-    orderStatus: (raw.orderStatus as Order['orderStatus']) || 'PENDING_CONFIRMATION',
+    paymentStatus: normalizedPaymentStatus,
+    orderStatus: normalizedOrderStatus,
     ...(typeof raw.paymentInitiated === 'boolean' ? { paymentInitiated: raw.paymentInitiated } : {}),
     ...(typeof raw.payerUpi === 'string' ? { payerUpi: raw.payerUpi } : {}),
     ...(typeof raw.trackingNumber === 'string' ? { trackingNumber: raw.trackingNumber } : {}),
@@ -238,13 +285,13 @@ export function fsWatchAllOrders(
       const fsMap = new Map<string, Order>();
       const list: Order[] = [];
       snapshot.forEach(docSnap => {
-        const parsed = parseFirestoreOrder(docSnap.data() as Record<string, unknown>);
+        const parsed = parseFirestoreOrder(docSnap.data() as Record<string, unknown>, docSnap.id);
         if (parsed.id) {
           fsMap.set(parsed.id, parsed);
           list.push(parsed);
         }
       });
-      list.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      list.sort((a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0));
       onOrders(list, fsMap);
     },
     error => {
@@ -265,12 +312,13 @@ export async function fsConfirmOrderPaid(
   const path = `orders/${order.id}`;
   const nowIso = new Date().toISOString();
   const nextOrderStatus: Order['orderStatus'] =
-    order.orderStatus === 'PENDING_CONFIRMATION' || order.orderStatus === 'PAYMENT_FAILED'
-      ? 'CONFIRMED'
-      : order.orderStatus;
+    order.orderStatus === 'DISPATCHED' ||
+    order.orderStatus === 'OUT_FOR_DELIVERY' ||
+    order.orderStatus === 'DELIVERED'
+      ? order.orderStatus
+      : 'CONFIRMED';
 
   try {
-    const batch = writeBatch(db);
     if (!existsInFirestore) {
       const paidOrder: Order = {
         ...order,
@@ -281,9 +329,12 @@ export async function fsConfirmOrderPaid(
         paymentVerifiedAt: nowIso,
         paymentFailureReason: undefined,
       };
+      const batch = writeBatch(db);
       batch.set(doc(db, 'orders', order.id), buildOrderCreateDoc(paidOrder));
       batch.set(doc(db, 'orderStatuses', order.id), buildPublicStatusCreateDoc(paidOrder));
+      await batch.commit();
     } else {
+      const batch = writeBatch(db);
       batch.update(doc(db, 'orders', order.id), {
         paymentStatus: 'PAID',
         orderStatus: 'CONFIRMED',
@@ -293,15 +344,28 @@ export async function fsConfirmOrderPaid(
         paymentFailureReason: deleteField(),
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'orderStatuses', order.id), {
-        paymentStatus: 'PAID',
-        orderStatus: 'CONFIRMED',
-        gatewayTransactionId: confirmationRef,
-        paymentFailureReason: deleteField(),
-        updatedAt: serverTimestamp(),
-      });
+      const statusSnap = await getDoc(doc(db, 'orderStatuses', order.id)).catch(() => null);
+      if (statusSnap && statusSnap.exists()) {
+        batch.update(doc(db, 'orderStatuses', order.id), {
+          paymentStatus: 'PAID',
+          orderStatus: 'CONFIRMED',
+          gatewayTransactionId: confirmationRef,
+          paymentFailureReason: deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(
+          doc(db, 'orderStatuses', order.id),
+          buildPublicStatusCreateDoc({
+            ...order,
+            paymentStatus: 'PAID',
+            orderStatus: 'CONFIRMED',
+            gatewayTransactionId: confirmationRef,
+          })
+        );
+      }
+      await batch.commit();
     }
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -436,59 +500,84 @@ export async function fsSyncPaidOrdersToCloud(
   firestoreMap: Map<string, Order>
 ): Promise<void> {
   if (paidOrdersToHeal.length === 0) return;
-  const path = 'orders';
-  try {
-    for (let i = 0; i < paidOrdersToHeal.length; i += 200) {
-      const chunk = paidOrdersToHeal.slice(i, i + 200);
+  for (const ord of paidOrdersToHeal) {
+    if (ord.paymentStatus !== 'PAID') continue;
+    try {
+      const existingFs = firestoreMap.get(ord.id);
       const batch = writeBatch(db);
       let hasWrites = false;
 
-      for (const ord of chunk) {
-        if (ord.paymentStatus !== 'PAID') continue;
-        const existingFs = firestoreMap.get(ord.id);
-        if (!existingFs) {
-          batch.set(doc(db, 'orders', ord.id), buildOrderCreateDoc(ord));
-          batch.set(doc(db, 'orderStatuses', ord.id), buildPublicStatusCreateDoc(ord));
-          hasWrites = true;
-        } else if (existingFs.paymentStatus !== 'PAID') {
-          const ref = ord.gatewayTransactionId || `FOUNDER-CONFIRMED-${Date.now().toString().slice(-6)}`;
-          const verifiedAt = ord.paymentVerifiedAt || new Date().toISOString();
-          batch.update(doc(db, 'orders', ord.id), {
+      if (!existingFs) {
+        batch.set(doc(db, 'orders', ord.id), buildOrderCreateDoc(ord));
+        batch.set(doc(db, 'orderStatuses', ord.id), buildPublicStatusCreateDoc(ord));
+        hasWrites = true;
+      } else if (existingFs.paymentStatus !== 'PAID') {
+        const ref = ord.gatewayTransactionId || `FOUNDER-CONFIRMED-${Date.now().toString().slice(-6)}`;
+        const verifiedAt = ord.paymentVerifiedAt || new Date().toISOString();
+        const nextStatus =
+          ord.orderStatus === 'DISPATCHED' ||
+          ord.orderStatus === 'OUT_FOR_DELIVERY' ||
+          ord.orderStatus === 'DELIVERED'
+            ? ord.orderStatus
+            : 'CONFIRMED';
+
+        batch.update(doc(db, 'orders', ord.id), {
+          paymentStatus: 'PAID',
+          orderStatus: nextStatus,
+          gatewayTransactionId: ref,
+          paymentVerifiedAt: verifiedAt,
+          paymentInitiated: true,
+          paymentFailureReason: deleteField(),
+          updatedAt: serverTimestamp(),
+        });
+
+        const statusRef = doc(db, 'orderStatuses', ord.id);
+        const statusSnap = await getDoc(statusRef);
+        if (statusSnap.exists()) {
+          batch.update(statusRef, {
             paymentStatus: 'PAID',
-            orderStatus: 'CONFIRMED',
+            orderStatus: nextStatus,
             gatewayTransactionId: ref,
-            paymentVerifiedAt: verifiedAt,
-            paymentInitiated: true,
             paymentFailureReason: deleteField(),
             updatedAt: serverTimestamp(),
           });
-          batch.update(doc(db, 'orderStatuses', ord.id), {
-            paymentStatus: 'PAID',
-            orderStatus: 'CONFIRMED',
-            gatewayTransactionId: ref,
-            paymentFailureReason: deleteField(),
-            updatedAt: serverTimestamp(),
-          });
-          hasWrites = true;
-        } else if (ord.orderStatus !== existingFs.orderStatus) {
-          batch.update(doc(db, 'orders', ord.id), {
-            orderStatus: ord.orderStatus,
-            updatedAt: serverTimestamp(),
-          });
-          batch.update(doc(db, 'orderStatuses', ord.id), {
-            orderStatus: ord.orderStatus,
-            updatedAt: serverTimestamp(),
-          });
-          hasWrites = true;
+        } else {
+          batch.set(
+            statusRef,
+            buildPublicStatusCreateDoc({
+              ...ord,
+              paymentStatus: 'PAID',
+              orderStatus: nextStatus,
+              gatewayTransactionId: ref,
+            })
+          );
         }
+        hasWrites = true;
+      } else if (ord.orderStatus !== existingFs.orderStatus) {
+        batch.update(doc(db, 'orders', ord.id), {
+          orderStatus: ord.orderStatus,
+          updatedAt: serverTimestamp(),
+        });
+
+        const statusRef = doc(db, 'orderStatuses', ord.id);
+        const statusSnap = await getDoc(statusRef);
+        if (statusSnap.exists()) {
+          batch.update(statusRef, {
+            orderStatus: ord.orderStatus,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(statusRef, buildPublicStatusCreateDoc(ord));
+        }
+        hasWrites = true;
       }
 
       if (hasWrites) {
         await batch.commit();
       }
+    } catch (err) {
+      console.warn(`Firestore sync-paid skipped for ${ord.id}:`, err);
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
