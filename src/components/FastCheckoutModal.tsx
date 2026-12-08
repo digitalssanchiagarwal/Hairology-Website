@@ -71,7 +71,6 @@ export const FastCheckoutModal: React.FC = () => {
     qrMode: 'standard',
   });
   const [usingBackupUpi, setUsingBackupUpi] = useState(false);
-  const [useAutoFillQr, setUseAutoFillQr] = useState(false);
   const [standardQrUrl, setStandardQrUrl] = useState<string>('');
   const [copiedUpi, setCopiedUpi] = useState(false);
   const [copiedMobile, setCopiedMobile] = useState(false);
@@ -92,12 +91,11 @@ export const FastCheckoutModal: React.FC = () => {
       ? paymentConfig.backupUpiName?.trim() || paymentConfig.upiName || 'Ssanchi Agarwal'
       : paymentConfig.upiName || 'Ssanchi Agarwal';
 
-  // Standard Open-Amount NPCI URI prevents personal P2P VPAs from triggering NPCI "Limit Exceeded" errors;
-  // Auto-Fill mode appends &am= when explicitly switched on or configured for a Business/Merchant VPA.
+  const isMerchantAutoFill = paymentConfig.qrMode === 'auto_amount';
   const baseUpiParams =
-    useAutoFillQr && grandTotal > 0
+    isMerchantAutoFill && grandTotal > 0
       ? `pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(activeUpiName)}&am=${grandTotal.toFixed(2)}&cu=INR`
-      : `pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(activeUpiName)}&cu=INR`;
+      : `pa=${encodeURIComponent(activeUpiId)}&pn=${encodeURIComponent(activeUpiName)}`;
   const upiDeepLink = `upi://pay?${baseUpiParams}`;
 
   const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
@@ -164,7 +162,6 @@ export const FastCheckoutModal: React.FC = () => {
         upiMobileNumber: apiCfg?.upiMobileNumber || fsCfg?.upiMobileNumber || '',
         qrMode: resolvedQrMode,
       });
-      setUseAutoFillQr(resolvedQrMode === 'auto_amount');
     };
 
     void loadPaymentConfig();
@@ -504,7 +501,7 @@ export const FastCheckoutModal: React.FC = () => {
       setCopiedUpi(true);
       setTimeout(() => setCopiedUpi(false), 3000);
       setUpiNotice(
-        useAutoFillQr
+        isMerchantAutoFill
           ? `Scan the QR code above with ${appName} on your phone — ₹${grandTotal} fills in automatically.`
           : `Scan the QR code above with ${appName} on your phone and enter ₹${grandTotal}.`
       );
@@ -513,7 +510,7 @@ export const FastCheckoutModal: React.FC = () => {
     }
 
     setUpiNotice(
-      useAutoFillQr
+      isMerchantAutoFill
         ? `Opening ${appName} with ₹${grandTotal} auto-filled for ${activeUpiName}.`
         : `Opening ${appName} — enter ₹${grandTotal} to pay ${activeUpiName} (${activeUpiId}).`
     );
@@ -535,7 +532,6 @@ export const FastCheckoutModal: React.FC = () => {
     setPaymentError(null);
     setUpiNotice(null);
     setUsingBackupUpi(false);
-    setUseAutoFillQr(paymentConfig.qrMode === 'auto_amount');
     setIsCreatingOrder(false);
     closeCheckout();
   };
@@ -892,17 +888,17 @@ export const FastCheckoutModal: React.FC = () => {
                 </button>
               </div>
 
-              {/* 1. STANDARD UPI QR SCANNER */}
+              {/* 1. SINGLE STANDARD UPI QR SCANNER */}
               <div ref={qrSectionRef} className="bg-white rounded-2xl border-2 border-[#121110] shadow-sm overflow-hidden p-4 sm:p-5 space-y-4">
                 <div className="flex items-center justify-between border-b border-[#E8DFD1] pb-2.5 gap-2">
                   <div className="flex items-center gap-2">
                     <QrCode className="w-4 h-4 text-[#121110] shrink-0" />
                     <span className="text-xs font-bold uppercase tracking-wider text-[#121110]">
-                      1. Scan Standard UPI QR
+                      1. Scan UPI QR Code
                     </span>
                   </div>
                   <span className="text-[11px] font-semibold text-emerald-700 shrink-0 tabular-nums">
-                    {useAutoFillQr ? `Auto-Fills ₹${grandTotal}` : `Pay ₹${grandTotal}`}
+                    {isMerchantAutoFill ? `Auto-Fills ₹${grandTotal}` : `Pay ₹${grandTotal}`}
                   </span>
                 </div>
 
@@ -911,36 +907,36 @@ export const FastCheckoutModal: React.FC = () => {
                     {standardQrUrl ? (
                       <img
                         src={standardQrUrl}
-                        alt={`Standard UPI QR to pay ₹${grandTotal} to ${activeUpiId}`}
+                        alt={`UPI QR to pay ₹${grandTotal} to ${activeUpiId}`}
                         className="w-56 h-56 sm:w-64 sm:h-64 object-contain bg-white"
                       />
                     ) : (
                       <div className="w-56 h-56 sm:w-64 sm:h-64 flex items-center justify-center text-xs text-[#8A7463] font-mono">
-                        Generating Standard UPI QR...
+                        Generating UPI QR...
                       </div>
                     )}
                     <div className="mt-2 pt-2.5 border-t border-[#E8DFD1] w-full text-center space-y-0.5">
                       <div className="text-xs font-bold text-[#121110]">{activeUpiName}</div>
                       <div className="text-[11px] font-mono text-[#6B7280] select-all">{activeUpiId}</div>
                       <div className="text-xs font-bold text-emerald-700 pt-0.5 tabular-nums">
-                        {useAutoFillQr ? `Amount: ₹${grandTotal}` : `Enter Amount: ₹${grandTotal}`}
+                        {isMerchantAutoFill ? `Amount: ₹${grandTotal}` : `Enter Amount: ₹${grandTotal}`}
                       </div>
                     </div>
                   </div>
 
                   <p className="text-xs text-[#4B5563] leading-relaxed max-w-sm">
-                    {useAutoFillQr ? (
+                    {isMerchantAutoFill ? (
                       <>
                         Scan with Google Pay, PhonePe, Paytm, or BHIM — <strong>₹{grandTotal}</strong> fills automatically.
                       </>
                     ) : (
                       <>
-                        Scan with Google Pay, PhonePe, Paytm, or BHIM and enter <strong>₹{grandTotal}</strong> (Open-amount QR prevents &ldquo;Limit Exceeded&rdquo; errors).
+                        Scan with Google Pay, PhonePe, Paytm, or BHIM and enter <strong>₹{grandTotal}</strong>.
                       </>
                     )}
                   </p>
 
-                  <div className="w-full max-w-sm space-y-2 pt-1">
+                  <div className="w-full max-w-sm pt-1">
                     <button
                       type="button"
                       onClick={handleDownloadQrCard}
@@ -948,83 +944,33 @@ export const FastCheckoutModal: React.FC = () => {
                       className="w-full py-2.5 px-3 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] border border-[#D1C7B7] rounded-xl text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors disabled:opacity-50"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      <span>Download Clean QR Code (For Gallery Scan)</span>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUseAutoFillQr(prev => !prev);
-                        setUpiNotice(null);
-                      }}
-                      className="w-full py-2 px-3 bg-white hover:bg-[#FAF7F2] text-[#6B7280] hover:text-[#121110] border border-[#E8DFD1] rounded-xl text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                    >
-                      <RefreshCw className="w-3 h-3 shrink-0" />
-                      <span>
-                        {useAutoFillQr
-                          ? 'Payment failing or showing Limit Exceeded? Switch to Open-Amount QR'
-                          : `Want auto-filled ₹${grandTotal}? Switch to Auto-Fill QR`}
-                      </span>
+                      <span>Download QR Code</span>
                     </button>
                   </div>
                 </div>
               </div>
 
-              {/* 2. PAY BY UPI APP OR COPY UPI ID */}
+              {/* 2. PAY DIRECTLY BY UPI ID (AVOIDS GALLERY/LINK LIMIT EXCEEDED ON SAME PHONE) */}
               <div className="bg-white rounded-2xl border border-[#E8DFD1] shadow-sm overflow-hidden p-4 sm:p-5 space-y-3.5">
                 <div className="flex items-center justify-between border-b border-[#E8DFD1] pb-2.5 gap-2">
                   <div className="flex items-center gap-2">
                     <Smartphone className="w-4 h-4 text-[#121110] shrink-0" />
                     <span className="text-xs font-bold uppercase tracking-wider text-[#121110]">
-                      2. Pay via UPI App or UPI ID
+                      2. Pay via UPI ID on Same Phone (₹{grandTotal})
                     </span>
                   </div>
-                  <span className="text-[11px] font-medium text-[#6B7280] shrink-0">
-                    Instant · ₹{grandTotal}
+                  <span className="text-[11px] font-semibold text-emerald-700 shrink-0">
+                    Avoids Limit Errors
                   </span>
                 </div>
 
-                <a
-                  href={upiDeepLink}
-                  target="_top"
-                  onClick={e => handleUpiAppClick(e, 'your UPI app')}
-                  className="w-full py-3.5 px-4 bg-[#121110] hover:bg-[#2A2724] text-[#C5A880] hover:text-white rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow cursor-pointer tabular-nums"
-                >
-                  <Smartphone className="w-4 h-4" />
-                  <span>Pay ₹{grandTotal} by Any UPI App</span>
-                  <ArrowRight className="w-4 h-4" />
-                </a>
+                {/* Direct Copy UPI ID & Mobile Number Box — Recommended on Mobile */}
+                <div className="p-3.5 bg-[#FAF7F2] rounded-xl border-2 border-[#C5A880]/70 space-y-2.5">
+                  <div className="text-[11px] font-semibold text-[#121110] leading-snug">
+                    Paying from the same phone? Copy the UPI ID below, open Google Pay / PhonePe / Paytm &rarr; <strong>Pay UPI ID</strong>, and enter <strong>₹{grandTotal}</strong>.
+                  </div>
 
-                <div className="grid grid-cols-3 gap-2">
-                  <a
-                    href={gpayDeepLink}
-                    target="_top"
-                    onClick={e => handleUpiAppClick(e, 'Google Pay')}
-                    className="py-2.5 px-2 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] rounded-xl text-[11px] font-bold flex items-center justify-center transition-colors border border-[#E8DFD1] whitespace-nowrap"
-                  >
-                    Google Pay
-                  </a>
-                  <a
-                    href={phonepeDeepLink}
-                    target="_top"
-                    onClick={e => handleUpiAppClick(e, 'PhonePe')}
-                    className="py-2.5 px-2 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] rounded-xl text-[11px] font-bold flex items-center justify-center transition-colors border border-[#E8DFD1] whitespace-nowrap"
-                  >
-                    PhonePe
-                  </a>
-                  <a
-                    href={paytmDeepLink}
-                    target="_top"
-                    onClick={e => handleUpiAppClick(e, 'Paytm / BHIM')}
-                    className="py-2.5 px-2 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] rounded-xl text-[11px] font-bold flex items-center justify-center transition-colors border border-[#E8DFD1] whitespace-nowrap"
-                  >
-                    Paytm / BHIM
-                  </a>
-                </div>
-
-                {/* Direct Copy UPI ID & Mobile Number Box */}
-                <div className="p-3.5 bg-[#FAF7F2] rounded-xl border border-[#C5A880]/50 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 pt-1">
                     <div className="min-w-0">
                       <span className="text-[#6B7280] block text-[10px] uppercase font-bold tracking-wider">
                         {usingBackupUpi ? 'Alternate UPI ID' : 'Standard UPI ID'} ({activeUpiName})
@@ -1092,6 +1038,56 @@ export const FastCheckoutModal: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Direct App Link Buttons only shown when Merchant/Business Auto-Fill VPA is active */}
+                {isMerchantAutoFill && (
+                  <div className="space-y-2 pt-1">
+                    <div className="text-[11px] font-medium text-[#6B7280]">
+                      Or open your UPI app directly:
+                    </div>
+                    <a
+                      href={upiDeepLink}
+                      target="_top"
+                      onClick={e => handleUpiAppClick(e, 'your UPI app')}
+                      className="w-full py-3 px-4 bg-[#121110] hover:bg-[#2A2724] text-[#C5A880] hover:text-white rounded-xl text-xs font-bold uppercase tracking-wider flex items-center justify-center gap-2 transition-all shadow cursor-pointer tabular-nums"
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      <span>Open UPI App (₹{grandTotal})</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </a>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <a
+                        href={gpayDeepLink}
+                        target="_top"
+                        onClick={e => handleUpiAppClick(e, 'Google Pay')}
+                        className="py-2.5 px-2 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] rounded-xl text-[11px] font-bold flex items-center justify-center transition-colors border border-[#E8DFD1] whitespace-nowrap"
+                      >
+                        Google Pay
+                      </a>
+                      <a
+                        href={phonepeDeepLink}
+                        target="_top"
+                        onClick={e => handleUpiAppClick(e, 'PhonePe')}
+                        className="py-2.5 px-2 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] rounded-xl text-[11px] font-bold flex items-center justify-center transition-colors border border-[#E8DFD1] whitespace-nowrap"
+                      >
+                        PhonePe
+                      </a>
+                      <a
+                        href={paytmDeepLink}
+                        target="_top"
+                        onClick={e => handleUpiAppClick(e, 'Paytm / BHIM')}
+                        className="py-2.5 px-2 bg-[#F4EFEB] hover:bg-[#E8DFD1] text-[#121110] rounded-xl text-[11px] font-bold flex items-center justify-center transition-colors border border-[#E8DFD1] whitespace-nowrap"
+                      >
+                        Paytm / BHIM
+                      </a>
+                    </div>
+                  </div>
+                )}
+
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-[11px] text-amber-900 leading-relaxed">
+                  <strong>Avoid &ldquo;Limit Exceeded&rdquo;:</strong> Do not upload QR screenshots from Phone Gallery on personal UPI IDs. Instead, scan from a camera or tap <strong>Copy UPI ID</strong> above and pay <strong>₹{grandTotal}</strong> directly inside GPay, PhonePe, or Paytm.
+                </div>
+
                 {hasBackupUpi && (
                   <button
                     type="button"
@@ -1131,7 +1127,7 @@ export const FastCheckoutModal: React.FC = () => {
                       Order #{pendingOrder?.id} — Pay ₹{grandTotal} via UPI &amp; Await Confirmation
                     </div>
                     <p className="text-[11px] text-[#E8DFD1]/85 leading-relaxed">
-                      Scan the Standard UPI QR or tap Any UPI App above to pay <strong>₹{grandTotal}</strong> to <strong>{activeUpiId}</strong>. This screen updates automatically once Hairology verifies payment receipt.
+                      Scan the UPI QR code or pay <strong>₹{grandTotal}</strong> directly to <strong>{activeUpiId}</strong> in your UPI app. This screen updates automatically once Hairology verifies payment receipt.
                     </p>
                   </div>
                 </div>

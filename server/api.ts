@@ -605,8 +605,8 @@ export function attachApiRoutes(app: express.Express): void {
         nextOrders[existingIdx] = refreshedOrder;
         writeOrders(nextOrders);
         const activeCfg = getActivePaymentConfig();
-        const amountPart = activeCfg.qrMode === 'auto_amount' ? `&am=${Number(total).toFixed(2)}` : '';
-        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}${amountPart}&cu=INR`;
+        const extraPart = activeCfg.qrMode === 'auto_amount' ? `&am=${Number(total).toFixed(2)}&cu=INR` : '';
+        const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}${extraPart}`;
         res.json({ order: refreshedOrder, upiId: activeCfg.upiId, upiDeepLink });
         return;
       }
@@ -645,8 +645,8 @@ export function attachApiRoutes(app: express.Express): void {
       };
 
       writeOrders([newOrder, ...orders]);
-      const amountPart = activeCfg.qrMode === 'auto_amount' ? `&am=${Number(total).toFixed(2)}` : '';
-      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}${amountPart}&cu=INR`;
+      const extraPart = activeCfg.qrMode === 'auto_amount' ? `&am=${Number(total).toFixed(2)}&cu=INR` : '';
+      const upiDeepLink = `upi://pay?pa=${encodeURIComponent(activeCfg.upiId)}&pn=${encodeURIComponent(activeCfg.upiName)}${extraPart}`;
 
       res.json({
         order: newOrder,

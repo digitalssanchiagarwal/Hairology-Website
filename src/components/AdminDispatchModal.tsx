@@ -2058,7 +2058,7 @@ export const AdminDispatchModal: React.FC = () => {
                     </h4>
                   </div>
                   <p className="text-xs text-[#E8DFD1]/80 mt-1 leading-relaxed">
-                    Personal UPI IDs (<code className="font-mono text-[#C5A880]">@okhdfcbank</code>) have daily NPCI P2P bank &amp; gallery-scan caps. Add a <strong>Business/Merchant UPI ID</strong> (GPay Business / Paytm Business) or a <strong>Backup UPI ID</strong> so customers never hit &ldquo;Limit Exceeded&rdquo;.
+                    <strong>Why &ldquo;Limit Exceeded&rdquo; happens:</strong> Personal UPI IDs (<code className="font-mono text-[#C5A880]">@okhdfcbank</code>) have a strict HDFC/NPCI cap (20 incoming P2P transfers per 24h, plus ₹2,000/day caps on Gallery QR screenshots &amp; browser links). To remove this permanently, replace the Primary UPI ID below with a free <strong>Google Pay for Business / Paytm Business / PhonePe Business UPI ID</strong>, or add a <strong>Backup UPI ID</strong> + <strong>UPI Mobile Number</strong>.
                   </p>
                 </div>
               </div>
