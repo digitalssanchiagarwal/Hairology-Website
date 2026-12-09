@@ -797,12 +797,9 @@ export function attachApiRoutes(app: express.Express): void {
       if (forceRestoreAll) {
         ensureDataDir();
         fs.writeFileSync(DISMISSED_FILE, JSON.stringify([], null, 2), 'utf-8');
-        if (readPurgedOrderIds().length > 0) {
-          writeFounderConfig({ purgedOrderIds: [] });
-        }
       }
       const dismissedSet = forceRestoreAll ? new Set<string>() : new Set(readDismissedIds());
-      const purgedSet = forceRestoreAll ? new Set<string>() : new Set(readPurgedOrderIds());
+      const purgedSet = new Set(readPurgedOrderIds());
       const currentOrders = readOrders();
       const deliveryRank: Record<Order['orderStatus'], number> = {
         PAYMENT_FAILED: 0,
@@ -847,6 +844,7 @@ export function attachApiRoutes(app: express.Express): void {
         orders: merged,
         analytics: computeOrderAnalytics(merged),
         dismissedIds: readDismissedIds(),
+        purgedIds: readPurgedOrderIds(),
       });
     } catch (err) {
       console.error('Cloud order sync error:', err);

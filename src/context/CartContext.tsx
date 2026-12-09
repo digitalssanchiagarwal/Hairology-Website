@@ -568,6 +568,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ordersRef.current = orders;
 
   const firestoreMapRef = useRef<Map<string, Order>>(new Map());
+  const localDeletedIdsRef = useRef<Set<string>>(new Set());
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState(false);
 
@@ -589,8 +590,18 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const unsub = fsWatchAllOrders(
       (cloudOrders, fsMap) => {
+        const purgedSet = readPurgedIds();
+        for (const id of localDeletedIdsRef.current) purgedSet.add(id);
+
+        const purgedInCloud = cloudOrders.filter(o => purgedSet.has(o.id)).map(o => o.id);
+        if (purgedInCloud.length > 0) {
+          for (const id of purgedInCloud) fsMap.delete(id);
+          void fsClearAllUnpaidOrders(purgedInCloud).catch(() => {});
+        }
         firestoreMapRef.current = fsMap;
-        const { merged, needsServerHeal } = mergeAuthoritativeOrders(cloudOrders, ordersRef.current);
+
+        const cleanCloudOrders = cloudOrders.filter(o => !purgedSet.has(o.id));
+        const { merged, needsServerHeal } = mergeAuthoritativeOrders(cleanCloudOrders, ordersRef.current);
         ordersRef.current = merged;
         setOrders(merged);
         if (needsServerHeal.length > 0) {
@@ -627,7 +638,15 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       channel = new BroadcastChannel('hairology_orders_sync_v1');
       ordersChannelRef.current = channel;
       channel.onmessage = event => {
-        const incoming = (event.data as { orders?: unknown } | null)?.orders;
+        const payload = event.data as { orders?: unknown; purgedIds?: unknown } | null;
+        if (Array.isArray(payload?.purgedIds)) {
+          const mergedPurged = new Set(readPurgedIds());
+          for (const pid of payload.purgedIds) {
+            if (typeof pid === 'string' && pid.trim()) mergedPurged.add(pid.trim());
+          }
+          addPurgedIdsAndCleanStorage(Array.from(mergedPurged));
+        }
+        const incoming = payload?.orders;
         if (!Array.isArray(incoming)) return;
         skipNextBroadcastRef.current = true;
         const { merged } = mergeAuthoritativeOrders(incoming as Order[], ordersRef.current);
@@ -637,6 +656,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const handleStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_KEY_PURGED_IDS) {
+        const purgeSet = readPurgedIds();
+        skipNextBroadcastRef.current = true;
+        const filtered = ordersRef.current.filter(o => !purgeSet.has(o.id));
+        if (filtered.length !== ordersRef.current.length) {
+          ordersRef.current = filtered;
+          setOrders(filtered);
+        }
+        return;
+      }
       if (e.key !== STORAGE_KEY_ORDERS && e.key !== STORAGE_KEY_VERIFIED_ORDERS) return;
       if (!e.newValue) return;
       try {
@@ -671,7 +700,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (skipNextBroadcastRef.current) {
         skipNextBroadcastRef.current = false;
       } else if (ordersChannelRef.current) {
-        ordersChannelRef.current.postMessage({ orders });
+        ordersChannelRef.current.postMessage({
+          orders,
+          purgedIds: Array.from(readPurgedIds()),
+        });
       }
     } catch (e) {
       console.error(e);
@@ -832,13 +864,15 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (Array.isArray(data.purgedIds)) {
         const srvPurged = (data.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string');
-        const purgeSet = addPurgedIdsAndCleanStorage(srvPurged);
+        const combinedPurged = new Set([...readPurgedIds(), ...srvPurged, ...localDeletedIdsRef.current]);
+        const purgeSet = addPurgedIdsAndCleanStorage(Array.from(combinedPurged));
         if (purgeSet.size > 0) {
           ordersRef.current = ordersRef.current.filter(o => !purgeSet.has(o.id));
         }
       }
       if (Array.isArray(data.orders)) {
         const purgedSet = readPurgedIds();
+        for (const id of localDeletedIdsRef.current) purgedSet.add(id);
         const serverOrders = (data.orders as Order[]).filter(o => !purgedSet.has(o.id));
         if (isCloudSyncActiveRef.current) {
           if (firestoreMapRef.current.size === 0) {
@@ -1310,19 +1344,27 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     async (orderId: string, founderAuth: FounderAuthHeaders): Promise<{ ok: boolean; message?: string }> => {
       const target = ordersRef.current.find(o => o.id === orderId) || firestoreMapRef.current.get(orderId);
       const wasPaid = target?.paymentStatus === 'PAID';
+
+      // 1. Optimistically purge locally & update Total Sales / Revenue immediately before async requests
+      localDeletedIdsRef.current.add(orderId);
       appendPurgedOrderId(orderId);
       addDismissedIds([orderId]);
+      firestoreMapRef.current.delete(orderId);
 
-      if (isCloudSyncActiveRef.current && firestoreMapRef.current.has(orderId)) {
+      const nextOrders = ordersRef.current.filter(o => o.id !== orderId);
+      ordersRef.current = nextOrders;
+      setOrders(nextOrders);
+
+      // 2. Delete from Firebase Firestore if signed in as Founder
+      if (isCloudSyncActiveRef.current) {
         try {
           await fsDeleteOrder(orderId);
-          firestoreMapRef.current.delete(orderId);
         } catch (err) {
-          console.error('Firestore delete order error:', err);
-          return { ok: false, message: 'Could not delete order from Firebase Cloud Sync.' };
+          console.warn('Firestore delete order notice:', err);
         }
       }
 
+      // 3. Delete permanently from Express server, backup, and server purgedOrderIds
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: 'DELETE',
@@ -1333,21 +1375,24 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         const data = await safeParseJson(res);
         if (data && Array.isArray(data.purgedIds)) {
-          addPurgedIdsAndCleanStorage(
-            (data.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string')
-          );
+          const mergedPurged = new Set([
+            ...readPurgedIds(),
+            ...localDeletedIdsRef.current,
+            ...(data.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string'),
+          ]);
+          addPurgedIdsAndCleanStorage(Array.from(mergedPurged));
         }
       } catch (err) {
         console.warn('Delete order server notice:', err);
+      } finally {
+        localDeletedIdsRef.current.delete(orderId);
       }
 
-      const nextOrders = ordersRef.current.filter(o => o.id !== orderId);
-      ordersRef.current = nextOrders;
-      setOrders(nextOrders);
+      const nextAnalytics = computeClientAnalytics(ordersRef.current);
       return {
         ok: true,
         message: wasPaid
-          ? `Confirmed order #${orderId} permanently deleted across all panels.`
+          ? `Confirmed order #${orderId} deleted! Total Sales updated to ₹${nextAnalytics.totalSales.toLocaleString('en-IN')}.`
           : `Order #${orderId} permanently deleted.`,
       };
     },
@@ -1458,18 +1503,27 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           };
         }
 
-        // Clear local dismissed/purged filters so every awaiting & paid order in Firestore is retrieved
+        // Clear only dismissed (non-paying awaiting) filters so awaiting orders in Firestore can be retrieved,
+        // while keeping explicitly deleted/purged order IDs excluded from Total Sales & Revenue.
         try {
           localStorage.setItem(STORAGE_KEY_DISMISSED_IDS, JSON.stringify([]));
-          localStorage.setItem(STORAGE_KEY_PURGED_IDS, JSON.stringify([]));
         } catch {
           // ignore
         }
 
+        const purgedSet = readPurgedIds();
+        for (const id of localDeletedIdsRef.current) purgedSet.add(id);
+
         const { orders: fsOrders, firestoreMap } = await fsFetchAllOrdersOnce();
+        const purgedInCloud = fsOrders.filter(o => purgedSet.has(o.id)).map(o => o.id);
+        if (purgedInCloud.length > 0) {
+          for (const id of purgedInCloud) firestoreMap.delete(id);
+          void fsClearAllUnpaidOrders(purgedInCloud).catch(() => {});
+        }
         firestoreMapRef.current = firestoreMap;
 
-        const { merged } = mergeAuthoritativeOrders(fsOrders, ordersRef.current);
+        const cleanFsOrders = fsOrders.filter(o => !purgedSet.has(o.id));
+        const { merged } = mergeAuthoritativeOrders(cleanFsOrders, ordersRef.current);
         ordersRef.current = merged;
         setOrders(merged);
 
