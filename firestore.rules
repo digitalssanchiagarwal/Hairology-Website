@@ -258,5 +258,25 @@ service cloud.firestore {
       allow get: if isSignedIn() && (request.auth.uid == uid || isAdmin());
       allow list, create, update, delete: if false;
     }
+
+    function isValidDeletedOrderMarker(data, orderId) {
+      return data is map &&
+        data.keys().hasAll(['orderId', 'deletedAt']) &&
+        data.keys().hasOnly(['orderId', 'deletedAt']) &&
+        data.orderId is string && data.orderId == orderId &&
+        data.orderId.size() >= 6 && data.orderId.size() <= 32 &&
+        data.deletedAt is timestamp;
+    }
+
+    // ================= DELETED ORDERS TOMBSTONES (ADMIN ONLY) =================
+    match /deletedOrders/{orderId} {
+      allow get: if isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update: if isValidId(orderId) &&
+        isAdmin() &&
+        isValidDeletedOrderMarker(incoming(), orderId) &&
+        incoming().deletedAt == request.time;
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
   }
 }

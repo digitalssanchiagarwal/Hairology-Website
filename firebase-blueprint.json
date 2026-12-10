@@ -212,6 +212,24 @@
         }
       },
       "required": ["upiId", "upiName", "updatedAt"]
+    },
+    "DeletedOrderMarker": {
+      "title": "DeletedOrderMarker",
+      "description": "Founder-only deletion tombstone so deleted confirmed or pending orders stay removed and update Total Sales across every Founder Panel and device.",
+      "type": "object",
+      "properties": {
+        "orderId": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orderId", "deletedAt"]
     }
   },
   "firestore": {
@@ -230,6 +248,10 @@
     "/storeConfig/{configId}": {
       "schema": { "$ref": "#/entities/PaymentConfig" },
       "description": "Storefront UPI payment configuration document (`payment`) readable at checkout and editable only by verified founders."
+    },
+    "/deletedOrders/{orderId}": {
+      "schema": { "$ref": "#/entities/DeletedOrderMarker" },
+      "description": "Founder-only deletion tombstones synchronized across every Founder Panel so deleted orders never reappear."
     }
   }
 }

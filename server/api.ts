@@ -221,10 +221,16 @@ function readPurgedOrderIds(): string[] {
 }
 
 function addPurgedOrderId(id: string): string[] {
-  const clean = id.trim();
-  if (!clean) return readPurgedOrderIds();
+  return addPurgedOrderIds([id]);
+}
+
+function addPurgedOrderIds(ids: string[]): string[] {
+  const cleanIds = ids
+    .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    .map(x => x.trim());
+  if (cleanIds.length === 0) return readPurgedOrderIds();
   const current = readPurgedOrderIds();
-  const next = Array.from(new Set([...current, clean])).slice(-500);
+  const next = Array.from(new Set([...current, ...cleanIds])).slice(-500);
   writeFounderConfig({ purgedOrderIds: next });
   return next;
 }
@@ -793,6 +799,13 @@ export function attachApiRoutes(app: express.Express): void {
   app.post('/api/orders/sync-cloud', requireFounderAuth, (req, res) => {
     try {
       const incomingOrders = Array.isArray(req.body?.orders) ? (req.body.orders as Order[]) : [];
+      const incomingPurgedIds = Array.isArray(req.body?.purgedIds)
+        ? (req.body.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
+      if (incomingPurgedIds.length > 0) {
+        addPurgedOrderIds(incomingPurgedIds);
+        addDismissedIds(incomingPurgedIds);
+      }
       const forceRestoreAll = req.body?.forceRestoreAll === true;
       if (forceRestoreAll) {
         ensureDataDir();
@@ -800,7 +813,7 @@ export function attachApiRoutes(app: express.Express): void {
       }
       const dismissedSet = forceRestoreAll ? new Set<string>() : new Set(readDismissedIds());
       const purgedSet = new Set(readPurgedOrderIds());
-      const currentOrders = readOrders();
+      const currentOrders = readOrders().filter(o => !purgedSet.has(o.id));
       const deliveryRank: Record<Order['orderStatus'], number> = {
         PAYMENT_FAILED: 0,
         PENDING_CONFIRMATION: 1,
@@ -1177,6 +1190,33 @@ export function attachApiRoutes(app: express.Express): void {
     } catch (err) {
       console.error('Clear unpaid orders error:', err);
       res.status(500).json({ error: 'Unable to clear unpaid entries.' });
+    }
+  });
+
+  // Founder-only purge deleted order IDs synced from another Founder Panel / Firestore
+  app.post('/api/orders/purge', requireFounderAuth, (req, res) => {
+    try {
+      const rawIds = Array.isArray(req.body?.orderIds) ? (req.body.orderIds as unknown[]) : [];
+      const cleanIds = rawIds
+        .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        .map(x => x.trim());
+      const purgedIds = addPurgedOrderIds(cleanIds);
+      const dismissedIds = addDismissedIds(cleanIds);
+      const purgedSet = new Set(purgedIds);
+      const remaining = readOrders()
+        .filter(o => !purgedSet.has(o.id))
+        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      writeOrders(remaining);
+      res.json({
+        success: true,
+        orders: remaining,
+        analytics: computeOrderAnalytics(remaining),
+        dismissedIds,
+        purgedIds,
+      });
+    } catch (err) {
+      console.error('Purge orders error:', err);
+      res.status(500).json({ error: 'Unable to purge deleted orders.' });
     }
   });
 

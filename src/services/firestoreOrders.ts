@@ -16,6 +16,10 @@ import {
 import { db, OperationType, handleFirestoreError } from '../firebase';
 import { CartItem, Order } from '../types';
 
+function isSafeFirestoreId(val: unknown): val is string {
+  return typeof val === 'string' && /^[a-zA-Z0-9_\-]{6,32}$/.test(val.trim());
+}
+
 function clampString(val: unknown, fallback: string, minLen: number, maxLen: number): string {
   const clean = typeof val === 'string' ? val.trim() : '';
   const text = clean.length >= minLen ? clean : fallback;
@@ -375,6 +379,9 @@ export async function fsConfirmOrderPaid(
       const batch = writeBatch(db);
       batch.set(doc(db, 'orders', order.id), buildOrderCreateDoc(paidOrder));
       batch.set(doc(db, 'orderStatuses', order.id), buildPublicStatusCreateDoc(paidOrder));
+      if (isSafeFirestoreId(order.id)) {
+        batch.delete(doc(db, 'deletedOrders', order.id));
+      }
       await batch.commit();
     } else {
       const batch = writeBatch(db);
@@ -406,6 +413,9 @@ export async function fsConfirmOrderPaid(
             gatewayTransactionId: confirmationRef,
           })
         );
+      }
+      if (isSafeFirestoreId(order.id)) {
+        batch.delete(doc(db, 'deletedOrders', order.id));
       }
       await batch.commit();
     }
@@ -496,15 +506,89 @@ export async function fsUpdateDeliveryStatus(
 }
 
 export async function fsDeleteOrder(orderId: string): Promise<void> {
-  const path = `orders/${orderId}`;
+  const cleanId = typeof orderId === 'string' ? orderId.trim() : '';
+  if (!isSafeFirestoreId(cleanId)) return;
+  const path = `orders/${cleanId}`;
   try {
     const batch = writeBatch(db);
-    batch.delete(doc(db, 'orders', orderId));
-    batch.delete(doc(db, 'orderStatuses', orderId));
+    batch.delete(doc(db, 'orders', cleanId));
+    batch.delete(doc(db, 'orderStatuses', cleanId));
+    batch.set(doc(db, 'deletedOrders', cleanId), {
+      orderId: cleanId,
+      deletedAt: serverTimestamp(),
+    });
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
+}
+
+export async function fsMarkOrdersDeleted(orderIds: string[]): Promise<void> {
+  const cleanIds = Array.from(new Set(orderIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(isSafeFirestoreId)));
+  if (cleanIds.length === 0) return;
+  const path = 'deletedOrders';
+  try {
+    // 120 orders * 3 writes = 360 writes (< 500 batch limit)
+    for (let i = 0; i < cleanIds.length; i += 120) {
+      const chunk = cleanIds.slice(i, i + 120);
+      const batch = writeBatch(db);
+      for (const id of chunk) {
+        batch.delete(doc(db, 'orders', id));
+        batch.delete(doc(db, 'orderStatuses', id));
+        batch.set(doc(db, 'deletedOrders', id), {
+          orderId: id,
+          deletedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function fsFetchDeletedOrderIds(): Promise<string[]> {
+  const path = 'deletedOrders';
+  try {
+    const q = query(collection(db, 'deletedOrders'), limit(500));
+    const snapshot = await getDocs(q);
+    const ids: string[] = [];
+    snapshot.forEach(docSnap => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const id = typeof d.orderId === 'string' ? d.orderId.trim() : docSnap.id;
+      if (isSafeFirestoreId(id)) ids.push(id);
+    });
+    return ids;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export function fsWatchDeletedOrders(
+  onDeletedIds: (ids: string[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  const path = 'deletedOrders';
+  const q = query(collection(db, 'deletedOrders'), limit(500));
+  return onSnapshot(
+    q,
+    snapshot => {
+      const ids: string[] = [];
+      snapshot.forEach(docSnap => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const id = typeof d.orderId === 'string' ? d.orderId.trim() : docSnap.id;
+        if (isSafeFirestoreId(id)) ids.push(id);
+      });
+      onDeletedIds(ids);
+    },
+    error => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (wrapped) {
+        if (onError && wrapped instanceof Error) onError(wrapped);
+      }
+    }
+  );
 }
 
 export async function fsDeleteUnpaidOrder(orderId: string): Promise<void> {
@@ -512,12 +596,12 @@ export async function fsDeleteUnpaidOrder(orderId: string): Promise<void> {
 }
 
 export async function fsClearAllUnpaidOrders(unpaidIds: string[]): Promise<void> {
-  if (unpaidIds.length === 0) return;
+  const cleanIds = Array.from(new Set(unpaidIds.map(id => (typeof id === 'string' ? id.trim() : '')).filter(isSafeFirestoreId)));
+  if (cleanIds.length === 0) return;
   const path = 'orders';
   try {
-    // Firestore batch supports up to 500 writes (250 orders * 2 docs)
-    for (let i = 0; i < unpaidIds.length; i += 200) {
-      const chunk = unpaidIds.slice(i, i + 200);
+    for (let i = 0; i < cleanIds.length; i += 200) {
+      const chunk = cleanIds.slice(i, i + 200);
       const batch = writeBatch(db);
       for (const id of chunk) {
         batch.delete(doc(db, 'orders', id));
@@ -536,6 +620,9 @@ export async function fsCreateManualOrder(order: Order): Promise<void> {
     const batch = writeBatch(db);
     batch.set(doc(db, 'orders', order.id), buildOrderCreateDoc(order));
     batch.set(doc(db, 'orderStatuses', order.id), buildPublicStatusCreateDoc(order));
+    if (isSafeFirestoreId(order.id)) {
+      batch.delete(doc(db, 'deletedOrders', order.id));
+    }
     await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -544,11 +631,13 @@ export async function fsCreateManualOrder(order: Order): Promise<void> {
 
 export async function fsSyncPaidOrdersToCloud(
   paidOrdersToHeal: Order[],
-  firestoreMap: Map<string, Order>
+  firestoreMap: Map<string, Order>,
+  deletedIdsSet?: Set<string>
 ): Promise<void> {
   if (paidOrdersToHeal.length === 0) return;
   for (const ord of paidOrdersToHeal) {
     if (ord.paymentStatus !== 'PAID') continue;
+    if (deletedIdsSet?.has(ord.id)) continue;
     try {
       const existingFs = firestoreMap.get(ord.id);
       const batch = writeBatch(db);

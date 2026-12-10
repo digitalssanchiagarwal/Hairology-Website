@@ -1390,7 +1390,7 @@ export const AdminDispatchModal: React.FC = () => {
                     </div>
                     <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
                       Connect with <span className="font-mono text-[#C5A880]">digitalssanchiagarwal@gmail.com</span> or{' '}
-                      <span className="font-mono text-[#C5A880]">guddan1102@gmail.com</span> to retrieve all previous Paid &amp; Awaiting orders from Firebase and keep every panel synced.
+                      <span className="font-mono text-[#C5A880]">guddan1102@gmail.com</span> to sync every confirmed order, deletion, and Total Sales update live across all Founder Panels.
                     </p>
                     {firebaseStatusMsg && (
                       <div className="text-[11px] text-amber-300 mt-1 font-medium">
@@ -1423,7 +1423,7 @@ export const AdminDispatchModal: React.FC = () => {
                       Firebase Connected: {firebaseUserEmail}
                     </span>
                     <span className="text-emerald-300/80 ml-2 text-[11px]">
-                      • Live Sync Active
+                      • Live Sync Active Across Every Founder Panel
                     </span>
                     {firebaseStatusMsg && (
                       <div className="text-[11px] text-emerald-300 mt-0.5">{firebaseStatusMsg}</div>
@@ -1702,7 +1702,7 @@ export const AdminDispatchModal: React.FC = () => {
                           <span>{selectedOrder.customerPhone}</span>
                         </div>
                       </div>
-                      <div className="text-right">
+                      <div className="text-right flex flex-col items-end gap-1.5">
                         <div className="font-serif text-2xl font-bold text-[#C5A880] tabular-nums">
                           ₹{selectedOrder.total}
                         </div>
@@ -1715,8 +1715,47 @@ export const AdminDispatchModal: React.FC = () => {
                         }`}>
                           {selectedOrder.paymentStatus} • {selectedOrder.paymentMethod}
                         </div>
+                        {confirmDeleteOrderId !== selectedOrder.id && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOrderId(selectedOrder.id)}
+                            disabled={isDeletingOrder}
+                            className="px-2.5 py-1 bg-red-950/70 hover:bg-red-900/80 text-red-200 border border-red-500/40 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1 transition-colors"
+                            title="Delete order permanently from all Founder Panels & Total Sales"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Delete Order</span>
+                          </button>
+                        )}
                       </div>
                     </div>
+
+                    {confirmDeleteOrderId === selectedOrder.id && (
+                      <div className="border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-red-950/60 rounded-xl p-3 text-xs">
+                        <div className="text-[11px] text-red-100 leading-snug">
+                          Delete order <strong>#{selectedOrder.id}</strong> permanently from every Founder Panel &amp; remove <strong>₹{selectedOrder.total.toLocaleString('en-IN')}</strong> from Total Sales?
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOrderId(null)}
+                            disabled={isDeletingOrder}
+                            className="px-2.5 py-1 bg-[#121110] hover:bg-[#23201D] text-[#E8DFD1] border border-white/15 rounded-lg text-[10px] font-bold cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteAnyOrder(selectedOrder.id)}
+                            disabled={isDeletingOrder}
+                            className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>{isDeletingOrder ? 'Deleting...' : 'Yes, Delete'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* UPI PAYMENT VERIFICATION STATUS CARD */}
                     {selectedOrder.paymentStatus === 'PAID' ? (
@@ -1726,52 +1765,12 @@ export const AdminDispatchModal: React.FC = () => {
                             <ShieldCheck className="w-4 h-4 text-emerald-400" />
                             <span>UPI Payment Verified &amp; Confirmed</span>
                           </span>
-                          <div className="flex items-center gap-2">
-                            <span className="text-[10px] font-mono bg-emerald-900/70 px-2 py-0.5 rounded">PAID</span>
-                            {confirmDeleteOrderId !== selectedOrder.id && (
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteOrderId(selectedOrder.id)}
-                                disabled={isDeletingOrder}
-                                className="px-2 py-0.5 bg-red-950/70 hover:bg-red-900/80 text-red-200 border border-red-500/40 rounded text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1 transition-colors"
-                                title="Delete this confirmed order permanently"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>Delete Order</span>
-                              </button>
-                            )}
-                          </div>
+                          <span className="text-[10px] font-mono bg-emerald-900/70 px-2 py-0.5 rounded">PAID</span>
                         </div>
                         <div className="text-[11px] font-mono text-emerald-200/80 flex flex-wrap gap-x-4 gap-y-1">
                           <span>Status: <strong>Confirmed by Founder</strong></span>
                           <span>UPI ID: {cfgUpiId || USER_UPI_ID}</span>
                         </div>
-                        {confirmDeleteOrderId === selectedOrder.id && (
-                          <div className="pt-2 mt-1 border-t border-red-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-red-950/50 rounded-lg p-2.5">
-                            <span className="text-[11px] text-red-200 font-medium">
-                              Delete confirmed order <strong>#{selectedOrder.id}</strong> permanently?
-                            </span>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => setConfirmDeleteOrderId(null)}
-                                disabled={isDeletingOrder}
-                                className="px-2.5 py-1 bg-[#121110] hover:bg-[#23201D] text-[#E8DFD1] border border-white/15 rounded-lg text-[10px] font-bold cursor-pointer"
-                              >
-                                Cancel
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteAnyOrder(selectedOrder.id)}
-                                disabled={isDeletingOrder}
-                                className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                <span>{isDeletingOrder ? 'Deleting...' : 'Yes, Delete'}</span>
-                              </button>
-                            </div>
-                          </div>
-                        )}
                       </div>
                     ) : selectedOrder.paymentStatus === 'FAILED' || selectedOrder.orderStatus === 'PAYMENT_FAILED' ? (
                       <div className="p-3.5 rounded-xl bg-red-950/40 border border-red-500/40 space-y-2 text-xs">
@@ -2012,12 +2011,13 @@ export const AdminDispatchModal: React.FC = () => {
                       <th className="py-3 px-3 text-right">Order Total</th>
                       <th className="py-3 px-3">Payment Status</th>
                       <th className="py-3 px-3">Delivery Status</th>
+                      <th className="py-3 px-3 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/5">
                     {filteredOrders.length === 0 ? (
                       <tr>
-                        <td colSpan={9} className="py-8 text-center text-xs text-[#8A7463]">
+                        <td colSpan={10} className="py-8 text-center text-xs text-[#8A7463]">
                           {statusFilter === 'PAID'
                             ? 'No verified PAID customers in this view — non-paying visitors are hidden.'
                             : 'No orders match the current filter.'}
@@ -2075,6 +2075,42 @@ export const AdminDispatchModal: React.FC = () => {
                             <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full uppercase ${getStatusBadgeClasses(ord)}`}>
                               {ord.orderStatus.replace(/_/g, ' ')}
                             </span>
+                          </td>
+                          <td
+                            className="py-2.5 px-3 text-right whitespace-nowrap"
+                            onClick={e => e.stopPropagation()}
+                          >
+                            {confirmDeleteOrderId === ord.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteOrderId(null)}
+                                  disabled={isDeletingOrder}
+                                  className="px-2 py-1 bg-[#121110] hover:bg-[#23201D] text-[#E8DFD1] border border-white/15 rounded text-[10px] font-bold cursor-pointer"
+                                >
+                                  No
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteAnyOrder(ord.id)}
+                                  disabled={isDeletingOrder}
+                                  className="px-2 py-1 bg-red-600 hover:bg-red-500 text-white rounded text-[10px] font-bold cursor-pointer disabled:opacity-60"
+                                >
+                                  {isDeletingOrder ? '...' : 'Yes'}
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteOrderId(ord.id)}
+                                disabled={isDeletingOrder}
+                                className="px-2 py-1 bg-red-950/60 hover:bg-red-900/80 text-red-200 border border-red-500/35 rounded text-[10px] font-bold cursor-pointer disabled:opacity-60 inline-flex items-center gap-1"
+                                title={`Delete order #${ord.id} permanently`}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Delete</span>
+                              </button>
+                            )}
                           </td>
                         </tr>
                       ))
