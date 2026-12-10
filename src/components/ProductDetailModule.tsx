@@ -9,7 +9,6 @@ import {
   Plus, 
   Minus, 
   ArrowLeft,
-  Sparkles,
   Zap,
   Eye,
   ArrowRight
@@ -504,25 +503,12 @@ export const ProductDetailModule: React.FC = () => {
   };
 
   return (
-    <section id="products-showcase" className="py-16 sm:py-24 bg-[#FCFAF7] border-b border-[#E8DFD1]/80 transition-all">
+    <section id="products-showcase" className="py-10 sm:py-16 bg-[#FDFBF7] border-b border-[#E8DFD1]/80 transition-all">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         
         {/* ================= VIEW 1: BIG LUXURY PRODUCT BOXES (BORDERLESS / MINIMAL BORDER) ================= */}
         {!activeDetailProductId ? (
           <div>
-            {/* Section Header */}
-            <div className="text-center max-w-3xl mx-auto mb-14 sm:mb-20">
-              <div className="inline-flex items-center gap-2 mb-3 text-xs font-semibold tracking-[0.25em] text-[#C5A880] uppercase bg-[#121110] px-4 py-1.5 rounded-full shadow-sm">
-                <Sparkles className="w-3.5 h-3.5 text-[#C5A880]" />
-                <span>PHASE 1 LAUNCH PORTFOLIO • COMPLETE TRIO & FORMULATIONS</span>
-              </div>
-              <h2 className="font-serif text-3xl sm:text-5xl lg:text-6xl font-bold text-[#121110] tracking-tight">
-                DISCOVER <span className="italic font-normal text-[#C5A880]">OUR PRODUCTS</span>
-              </h2>
-              <p className="mt-4 text-sm sm:text-base text-[#4A4540] max-w-xl mx-auto leading-relaxed">
-                Engineered specifically for Indian municipal & tanker hard water. Tap any product to open the complete full-screen formulation and multi-slide gallery.
-              </p>
-            </div>
 
             {/* TOP FLAGSHIP PRODUCT CARD: THE HAIROLOGY TRIO */}
             {trioProduct && (() => {
@@ -549,7 +535,7 @@ export const ProductDetailModule: React.FC = () => {
                     />
                     <div className="absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-transparent pointer-events-none" />
 
-                    <div className="absolute top-3.5 right-3.5 bg-[#121110]/90 backdrop-blur-md text-[#C5A880] text-[10px] font-bold tracking-wider uppercase px-3 py-1.5 rounded-full border border-[#C5A880]/40 shadow-md">
+                    <div className="absolute top-3.5 right-3.5 bg-[#121110]/90 backdrop-blur-md text-[#C5A880] text-[10px] font-bold tracking-[0.16em] uppercase px-2.5 py-1 rounded-md border border-[#C5A880]/40 shadow-md">
                       ★ COMPLETE TRIO • 3 BOTTLES
                     </div>
 
@@ -599,8 +585,8 @@ export const ProductDetailModule: React.FC = () => {
                             ₹{trioVariant.mrp}
                           </span>
                         </div>
-                        <span className="text-xs font-bold text-[#15803D] bg-[#DCFCE7] px-3 py-1 rounded-full">
-                          {trioDiscount}% OFF
+                        <span className="text-[11px] font-bold tracking-[0.16em] uppercase text-[#9E3C1B]">
+                          SAVE {trioDiscount}%
                         </span>
                       </div>
 
@@ -630,7 +616,7 @@ export const ProductDetailModule: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => addItem(trioProduct.id, trioVariant.id, 1)}
-                          className="w-full bg-gradient-to-r from-[#D4AF37] via-[#C5A880] to-[#B38F5B] hover:brightness-105 active:scale-[0.98] text-[#121110] font-extrabold text-xs sm:text-sm tracking-wider uppercase py-4 px-6 rounded-xl transition-all shadow-md hover:shadow-xl cursor-pointer text-center border border-[#D4AF37]/40"
+                          className="w-full bg-[#C5A880] hover:bg-[#B39265] active:scale-[0.98] text-[#121110] font-extrabold text-xs sm:text-sm tracking-[0.16em] uppercase py-4 px-6 rounded-xl transition-all shadow-md hover:shadow-xl cursor-pointer text-center border border-[#B39265]/40"
                         >
                           ADD TRIO TO BAG — ₹{trioVariant.price}
                         </button>
@@ -675,19 +661,19 @@ export const ProductDetailModule: React.FC = () => {
                         {/* Vignette Overlay */}
                         <div className="absolute inset-0 bg-gradient-to-t from-black/20 via-transparent to-transparent pointer-events-none" />
 
-                        {/* Top-Right Badge */}
-                        <div className="absolute top-3.5 right-3.5 bg-[#121110]/85 backdrop-blur-md text-[#C5A880] text-[10px] font-bold tracking-wider uppercase px-2.5 py-1 rounded-full border border-[#C5A880]/30 shadow-md">
+                        {/* Top-Right Tag */}
+                        <div className="absolute top-3.5 right-3.5 bg-[#121110]/90 backdrop-blur-md text-[#C5A880] text-[10px] font-bold tracking-[0.16em] uppercase px-2.5 py-1 rounded-md border border-[#C5A880]/30 shadow-md">
                           {p.id === 'the-duo'
-                            ? '★ BESTSELLER'
+                            ? 'BESTSELLER'
                             : p.id === 'hot-water-rosemary-duo'
-                            ? '✦ WASH & CONDITION'
+                            ? 'WASH & CONDITION'
                             : p.id === 'protein-rosemary-duo'
-                            ? '✦ STRENGTH & SMOOTH'
+                            ? 'STRENGTH & SMOOTH'
                             : p.id === 'hot-water-shampoo'
-                            ? '⚡ CHELATION'
+                            ? 'CHELATION'
                             : p.id === 'rosemary-conditioner'
-                            ? '🌿 NEW LAUNCH'
-                            : '✦ BOND REPAIR'}
+                            ? 'NEW LAUNCH'
+                            : 'BOND REPAIR'}
                         </div>
 
                         {/* Interactive Click Prompt Pill */}
@@ -751,8 +737,8 @@ export const ProductDetailModule: React.FC = () => {
                             ₹{currentVariant.mrp}
                           </span>
                         </div>
-                        <span className="text-[11px] font-bold text-[#15803D] bg-[#DCFCE7] px-2.5 py-0.5 rounded-full">
-                          {cardDiscount}% OFF
+                        <span className="text-[11px] font-bold tracking-[0.16em] uppercase text-[#9E3C1B]">
+                          SAVE {cardDiscount}%
                         </span>
                       </div>
 
@@ -783,7 +769,7 @@ export const ProductDetailModule: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => addItem(p.id, currentVariant.id, 1)}
-                          className="w-full bg-gradient-to-r from-[#D4AF37] via-[#C5A880] to-[#B38F5B] hover:brightness-105 active:scale-[0.98] text-[#121110] font-extrabold text-xs tracking-wider uppercase py-3.5 px-4 rounded-xl transition-all shadow-md hover:shadow-xl cursor-pointer text-center border border-[#D4AF37]/40"
+                          className="w-full bg-[#C5A880] hover:bg-[#B39265] active:scale-[0.98] text-[#121110] font-extrabold text-xs tracking-[0.16em] uppercase py-3.5 px-4 rounded-xl transition-all shadow-md hover:shadow-xl cursor-pointer text-center border border-[#B39265]/40"
                         >
                           ADD TO BAG — ₹{currentVariant.price}
                         </button>
@@ -861,8 +847,8 @@ export const ProductDetailModule: React.FC = () => {
                         className="w-full h-full object-cover object-center transform hover:scale-105 transition-transform duration-700 ease-out"
                       />
 
-                      {/* Pill Badge on Top-Left */}
-                      <div className="absolute top-4 left-4 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#121110] text-[#C5A880] border border-[#C5A880]/30 text-xs font-bold tracking-wider shadow-lg">
+                      {/* Editorial Tag on Top-Left */}
+                      <div className="absolute top-4 left-4 inline-flex items-center gap-1.5 px-3 py-1 rounded-md bg-[#121110]/90 text-[#C5A880] border border-[#C5A880]/30 text-[11px] font-bold tracking-[0.14em] uppercase shadow-lg">
                         <Zap className="w-3.5 h-3.5 fill-[#C5A880]" />
                         <span>{productMeta[detailProduct.id]?.dropBadge || 'EXCLUSIVE'}</span>
                       </div>
@@ -960,8 +946,8 @@ export const ProductDetailModule: React.FC = () => {
                       <span className="text-lg sm:text-xl line-through text-[#9CA3AF]">
                         ₹{detailVariant?.mrp}
                       </span>
-                      <span className="px-3 py-1 bg-[#DCFCE7] text-[#15803D] text-xs font-bold rounded-full">
-                        {detailDiscount}% OFF
+                      <span className="text-xs font-bold tracking-[0.16em] uppercase text-[#9E3C1B]">
+                        SAVE {detailDiscount}%
                       </span>
                     </div>
 
@@ -970,14 +956,14 @@ export const ProductDetailModule: React.FC = () => {
                       {productMeta[detailProduct.id]?.description}
                     </p>
 
-                    {/* Active Ingredients / Bio-Active Pills with Green Checkmarks */}
+                    {/* Active Ingredients / Bio-Active Highlights */}
                     <div className="flex flex-wrap gap-2 pt-2">
                       {productMeta[detailProduct.id]?.ingredients.map((ing, i) => (
                         <div
                           key={i}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F0FDF4] border border-[#BBF7D0] text-[#166534] text-xs font-semibold"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F3EDE2]/70 border border-[#E8DFD1] text-[#3D3A37] text-xs font-semibold"
                         >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <Check className="w-3.5 h-3.5 text-[#9E3C1B] stroke-[2.5]" />
                           <span>{ing}</span>
                         </div>
                       ))}
@@ -1015,7 +1001,7 @@ export const ProductDetailModule: React.FC = () => {
                             openCart();
                           }
                         }}
-                        className="flex-1 bg-gradient-to-r from-[#D4AF37] via-[#C5A880] to-[#B38F5B] hover:brightness-105 active:scale-[0.98] text-[#121110] font-extrabold text-sm tracking-wider uppercase py-4 px-6 rounded-2xl transition-all shadow-lg hover:shadow-xl cursor-pointer text-center border border-[#D4AF37]/50"
+                        className="flex-1 bg-[#C5A880] hover:bg-[#B39265] active:scale-[0.98] text-[#121110] font-extrabold text-sm tracking-[0.16em] uppercase py-4 px-6 rounded-2xl transition-all shadow-lg hover:shadow-xl cursor-pointer text-center border border-[#B39265]/50"
                       >
                         ADD TO BAG — ₹{(detailVariant?.price || 449) * detailQuantity}
                       </button>
@@ -1046,7 +1032,7 @@ export const ProductDetailModule: React.FC = () => {
                       FREQUENTLY ASKED QUESTIONS
                     </div>
                     <h3 className="font-serif text-3xl sm:text-4xl font-bold text-[#121110]">
-                      EVERYTHING <span className="font-serif italic font-normal text-[#E11D48]">you need to know</span>
+                      EVERYTHING <span className="font-serif italic font-normal text-[#8A7463]">you need to know</span>
                     </h3>
                     <p className="text-xs sm:text-sm text-[#6B7280] mt-2">
                       Answers to common questions about usage, formula science, and results.

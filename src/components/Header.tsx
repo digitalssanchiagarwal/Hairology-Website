@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ShoppingBag, Search, UserCheck, Menu, X, Sparkles, ShieldCheck } from 'lucide-react';
+import { ShoppingBag, Search, UserCheck, Menu, X, ShieldCheck } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { USER_LOGO_IMAGE } from '../data/products';
 
@@ -21,51 +21,7 @@ export const Header: React.FC = () => {
 
   return (
     <header className="sticky top-0 z-40 w-full transition-all duration-300">
-      {/* 1. Top Announcement Marquee Ticker */}
-      <div className="bg-[#121110] text-[#C5A880] py-2 px-4 text-[11px] sm:text-xs font-medium tracking-wider uppercase overflow-hidden border-b border-[#C5A880]/20 select-none">
-        <div className="animate-marquee whitespace-nowrap flex items-center gap-10">
-          <span className="flex items-center gap-2 font-bold tracking-widest text-[#FDFBF7]">
-            <Sparkles className="w-3.5 h-3.5 text-[#C5A880]" />
-            FIRST 50 ORDERS ONLY
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="text-amber-300 font-semibold tracking-wider">
-            LIMITED STOCK
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="font-semibold tracking-wider text-[#C5A880]">
-            FREE SHIPPING ON ORDERS ABOVE ₹449
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="flex items-center gap-2 font-bold tracking-widest text-[#FDFBF7]">
-            <Sparkles className="w-3.5 h-3.5 text-[#C5A880]" />
-            FIRST 50 ORDERS ONLY
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="text-amber-300 font-semibold tracking-wider">
-            LIMITED STOCK
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="font-semibold tracking-wider text-[#C5A880]">
-            FREE SHIPPING ON ORDERS ABOVE ₹449
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="flex items-center gap-2 font-bold tracking-widest text-[#FDFBF7]">
-            <Sparkles className="w-3.5 h-3.5 text-[#C5A880]" />
-            FIRST 50 ORDERS ONLY
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="text-amber-300 font-semibold tracking-wider">
-            LIMITED STOCK
-          </span>
-          <span className="text-[#C5A880]/40">•</span>
-          <span className="font-semibold tracking-wider text-[#C5A880]">
-            FREE SHIPPING ON ORDERS ABOVE ₹449
-          </span>
-        </div>
-      </div>
-
-      {/* 2. Main Navigation Bar */}
+      {/* Main Navigation Bar */}
       <div className="bg-black border-b border-[#C5A880]/25 text-[#FDFBF7] transition-colors">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between gap-4">
           
