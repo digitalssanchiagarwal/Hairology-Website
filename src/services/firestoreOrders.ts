@@ -51,20 +51,26 @@ function sanitizeItems(items: CartItem[], fallbackTotal = 1): CartItem[] {
         price: safePrice,
         mrp: safePrice,
         quantity: 1,
-        image: '/assets/aistudio/duo_hero.webp',
+        image: '/assets/brand/duo_hero.webp',
       },
     ];
   }
-  return source.map(it => ({
-    productId: clampString(it.productId, 'the-duo', 1, 64),
-    variantId: clampString(it.variantId, 'duo-full', 1, 64),
-    productName: clampString(it.productName, 'Hairology Product', 1, 150),
-    variantLabel: clampString(it.variantLabel, 'Standard', 1, 100),
-    price: Math.max(0, Number(it.price) || 0),
-    mrp: Math.max(0, Number(it.mrp) || Number(it.price) || 0),
-    quantity: Math.min(50, Math.max(1, Math.round(Number(it.quantity) || 1))),
-    image: clampString(it.image, '/assets/aistudio/duo_hero.webp', 1, 300),
-  }));
+  return source.map(it => {
+    const rawImg = clampString(it.image, '/assets/brand/duo_hero.webp', 1, 300).replace(
+      /^\/assets\/(?!brand\/)[^/]+\//,
+      '/assets/brand/'
+    );
+    return {
+      productId: clampString(it.productId, 'the-duo', 1, 64),
+      variantId: clampString(it.variantId, 'duo-full', 1, 64),
+      productName: clampString(it.productName, 'Hairology Product', 1, 150),
+      variantLabel: clampString(it.variantLabel, 'Standard', 1, 100),
+      price: Math.max(0, Number(it.price) || 0),
+      mrp: Math.max(0, Number(it.mrp) || Number(it.price) || 0),
+      quantity: Math.min(50, Math.max(1, Math.round(Number(it.quantity) || 1))),
+      image: rawImg,
+    };
+  });
 }
 
 function buildOrderCreateDoc(order: Order) {
@@ -464,12 +470,26 @@ export async function fsMarkOrderFailed(
         paymentFailureReason: cleanReason,
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'orderStatuses', order.id), {
-        paymentStatus: 'FAILED',
-        orderStatus: 'PAYMENT_FAILED',
-        paymentFailureReason: cleanReason,
-        updatedAt: serverTimestamp(),
-      });
+      const statusRef = doc(db, 'orderStatuses', order.id);
+      const statusSnap = await getDoc(statusRef).catch(() => null);
+      if (statusSnap && statusSnap.exists()) {
+        batch.update(statusRef, {
+          paymentStatus: 'FAILED',
+          orderStatus: 'PAYMENT_FAILED',
+          paymentFailureReason: cleanReason,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(
+          statusRef,
+          buildPublicStatusCreateDoc({
+            ...order,
+            paymentStatus: 'FAILED',
+            orderStatus: 'PAYMENT_FAILED',
+            paymentFailureReason: cleanReason,
+          })
+        );
+      }
       await batch.commit();
     }
   } catch (err) {
@@ -494,10 +514,22 @@ export async function fsUpdateDeliveryStatus(
         orderStatus: nextStatus,
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'orderStatuses', order.id), {
-        orderStatus: nextStatus,
-        updatedAt: serverTimestamp(),
-      });
+      const statusRef = doc(db, 'orderStatuses', order.id);
+      const statusSnap = await getDoc(statusRef).catch(() => null);
+      if (statusSnap && statusSnap.exists()) {
+        batch.update(statusRef, {
+          orderStatus: nextStatus,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.set(
+          statusRef,
+          buildPublicStatusCreateDoc({
+            ...order,
+            orderStatus: nextStatus,
+          })
+        );
+      }
     }
     await batch.commit();
   } catch (err) {

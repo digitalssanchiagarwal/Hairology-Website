@@ -147,10 +147,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            // Action: Verify UPI payment received
+            // Action: Verify UPI payment received (or sync already-dispatched paid order from another panel)
             existing().paymentStatus != 'PAID' &&
             incoming().paymentStatus == 'PAID' &&
-            incoming().orderStatus == 'CONFIRMED' &&
+            incoming().orderStatus in ['CONFIRMED', 'DISPATCHED', 'OUT_FOR_DELIVERY', 'DELIVERED'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'paymentStatus', 'orderStatus', 'gatewayTransactionId',
               'paymentVerifiedAt', 'paymentFailureReason', 'paymentInitiated', 'updatedAt'
@@ -204,7 +204,7 @@ service cloud.firestore {
           (
             existing().paymentStatus != 'PAID' &&
             incoming().paymentStatus == 'PAID' &&
-            incoming().orderStatus == 'CONFIRMED' &&
+            incoming().orderStatus in ['CONFIRMED', 'DISPATCHED', 'OUT_FOR_DELIVERY', 'DELIVERED'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'paymentStatus', 'orderStatus', 'gatewayTransactionId',
               'paymentFailureReason', 'updatedAt'

@@ -57,3 +57,7 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #B39265;
 }
+
+.secure-code-mask {
+  -webkit-text-security: disc;
+}

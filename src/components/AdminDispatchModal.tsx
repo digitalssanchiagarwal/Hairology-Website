@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Database,
@@ -33,10 +33,11 @@ import {
   Cloud,
   CloudOff
 } from 'lucide-react';
+import { signInWithPopup } from 'firebase/auth';
 import { useCart } from '../context/CartContext';
 import { ADMIN_PHONE, PRODUCTS, USER_UPI_ID } from '../data/products';
 import { Order, isFromAwaitingPersistEpoch } from '../types';
-import { auth, isAuthorizedFounderUser } from '../firebase';
+import { auth, googleProvider, isAuthorizedFounderUser } from '../firebase';
 import { fsGetPaymentConfig, fsSavePaymentConfig } from '../services/firestoreOrders';
 
 const WHATSAPP_SENT_STORAGE_KEY = 'hairology_whatsapp_prompt_done_v1';
@@ -120,13 +121,20 @@ export const AdminDispatchModal: React.FC = () => {
     disconnectFirebase
   } = useCart();
 
-  // Two-Step Authentication Gate State (Gmail -> Server-Verified Access Code / First-Run Setup)
+  // Two-Step Authentication Gate State (Verified Google Account -> Manual Private Access Code)
   // Credentials stay strictly in React memory (never persisted in localStorage or sessionStorage)
   const [savedCreds, setSavedCreds] = useState<{ email: string; token: string } | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
   const [authStep, setAuthStep] = useState<'email' | 'code' | 'setup'>('email');
+  const isAuthenticatedRef = useRef<boolean>(false);
+  const isAdminOpenRef = useRef<boolean>(false);
+  const authStepRef = useRef<'email' | 'code' | 'setup'>('email');
+  isAuthenticatedRef.current = isAuthenticated;
+  isAdminOpenRef.current = isAdminOpen;
+  authStepRef.current = authStep;
   const [envCodeConfigured, setEnvCodeConfigured] = useState<boolean>(false);
-  const [emailInput, setEmailInput] = useState('');
+  const [verifiedEmail, setVerifiedEmail] = useState('');
+  const [pendingGoogleToken, setPendingGoogleToken] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
   const [setupCodeInput, setSetupCodeInput] = useState('');
@@ -214,16 +222,22 @@ export const AdminDispatchModal: React.FC = () => {
       if (res.unauthorized) {
         setSavedCreds(null);
         setIsAuthenticated(false);
-        setAuthStep('email');
         setCodeInput('');
-        setCodeError(res.error || 'Session expired or code changed. Please sign in again.');
+        if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
+          setVerifiedEmail(auth.currentUser.email || savedCreds.email);
+          setAuthStep('code');
+          setCodeError(res.error || 'Session expired — please re-enter your private code.');
+        } else {
+          setAuthStep('email');
+          setEmailError(res.error || 'Session expired. Please sign in again.');
+        }
         return;
       }
       setApiLoadError(res.ok ? null : res.error || 'Could not load orders.');
     };
 
     setIsLoadingOrders(true);
-    fetchFounderOrders(savedCreds)
+    fetchFounderOrders(savedCreds, true)
       .then(handleSyncResult)
       .finally(() => {
         setIsLoadingOrders(false);
@@ -290,7 +304,7 @@ export const AdminDispatchModal: React.FC = () => {
     };
   }, [isAdminOpen, isAuthenticated]);
 
-  // Reset to 2-step verification gate whenever Founder Panel is opened via URL or search
+  // Reset gate only on initial mount or when modal is closed & not actively logged in
   useEffect(() => {
     const resetGate = () => {
       scrubLegacyCredentialStorage();
@@ -298,7 +312,8 @@ export const AdminDispatchModal: React.FC = () => {
       setIsAuthenticated(false);
       setAuthStep('email');
       setEnvCodeConfigured(false);
-      setEmailInput('');
+      setVerifiedEmail('');
+      setPendingGoogleToken(null);
       setCodeInput('');
       setSetupCodeInput('');
       setConfirmSetupCodeInput('');
@@ -312,8 +327,13 @@ export const AdminDispatchModal: React.FC = () => {
       setConfirmDismissOrderId(null);
     };
     resetGate();
-    window.addEventListener('open-admin-portal', resetGate);
-    return () => window.removeEventListener('open-admin-portal', resetGate);
+    const handlePortalTrigger = () => {
+      if (isAuthenticatedRef.current) return;
+      if (isAdminOpenRef.current && authStepRef.current !== 'email') return;
+      resetGate();
+    };
+    window.addEventListener('open-admin-portal', handlePortalTrigger);
+    return () => window.removeEventListener('open-admin-portal', handlePortalTrigger);
   }, []);
 
   const showToast = (msg: string, ms = 3500) => {
@@ -321,51 +341,79 @@ export const AdminDispatchModal: React.FC = () => {
     setTimeout(() => setWhatsappToast(null), ms);
   };
 
-  const handleVerifyEmail = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const normalized = emailInput.trim().toLowerCase();
-    if (!normalized) {
-      setEmailError('Please enter your Gmail address.');
-      return;
-    }
+  const handleGoogleVerify = async () => {
+    setEmailError(null);
+    setCodeError(null);
     setIsAuthenticating(true);
     try {
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (!isAuthorizedFounderUser(cred.user)) {
+        await disconnectFirebase();
+        setEmailError('Access denied. Please sign in with an authorized founder Gmail account.');
+        return;
+      }
+
+      const idToken = await cred.user.getIdToken(true);
       const res = await fetch('/api/founder/verify-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: normalized })
+        body: JSON.stringify({ firebaseIdToken: idToken }),
       });
       const data = await tryParseJson(res);
-      if (data !== null && res.ok && data.valid) {
-        setEmailError(null);
-        setCodeError(null);
+      if (data !== null && res.ok && data.valid && typeof data.email === 'string') {
+        setVerifiedEmail(data.email);
+        setPendingGoogleToken(idToken);
         setCodeInput('');
         setSetupCodeInput('');
         setConfirmSetupCodeInput('');
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setAuthStep(data.setupRequired ? 'setup' : 'code');
       } else {
+        await disconnectFirebase();
         setEmailError(
           typeof data?.error === 'string'
             ? data.error
-            : 'Access denied. This Gmail address is not authorized for this panel.'
+            : 'Access denied. Google account is not authorized for this panel.'
         );
       }
-    } catch {
-      setEmailError('Unable to reach security verification server. Please refresh and try again.');
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      if (rawMsg.includes('popup-blocked')) {
+        setEmailError('Pop-up blocked by browser. Please allow pop-ups and tap Verify with Google again.');
+      } else if (rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')) {
+        setEmailError('Google Sign-In was closed before completing verification. Please try again.');
+      } else if (rawMsg.includes('unauthorized-domain')) {
+        setEmailError('This domain is not authorized for Google Sign-In. Add this domain in Firebase Authentication settings.');
+      } else {
+        setEmailError('Unable to complete Google verification. Please check your connection and try again.');
+      }
     } finally {
       setIsAuthenticating(false);
     }
   };
 
+  const getFreshGoogleToken = async (): Promise<string | null> => {
+    if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
+      try {
+        return await auth.currentUser.getIdToken(true);
+      } catch {
+        // fall back to pending token
+      }
+    }
+    return pendingGoogleToken;
+  };
+
   const handleSetupFirstCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = emailInput.trim().toLowerCase();
     const cleanNew = setupCodeInput.trim();
     const cleanConfirm = confirmSetupCodeInput.trim();
 
-    if (cleanNew.length < 6) {
-      setCodeError('New security code must be at least 6 characters long.');
+    if (cleanNew.length < 8) {
+      setCodeError('New private code must be at least 8 characters long.');
+      return;
+    }
+    if (!/[a-zA-Z]/.test(cleanNew) || !/[0-9!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?`~]/.test(cleanNew)) {
+      setCodeError('Combine letters with numbers/symbols (no numeric-only or automatic codes).');
       return;
     }
     if (cleanNew !== cleanConfirm) {
@@ -375,27 +423,34 @@ export const AdminDispatchModal: React.FC = () => {
 
     setIsAuthenticating(true);
     try {
+      const idToken = await getFreshGoogleToken();
+      if (!idToken) {
+        setAuthStep('email');
+        setEmailError('Google verification expired. Please sign in with Google again.');
+        return;
+      }
+
       const res = await fetch('/api/founder/setup-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, newCode: cleanNew }),
+        body: JSON.stringify({ firebaseIdToken: idToken, newCode: cleanNew }),
       });
       const data = await tryParseJson(res);
-      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string') {
-        const creds = { email: cleanEmail, token: data.token };
+      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
+        const creds = { email: data.email, token: data.token };
         setSavedCreds(creds);
+        setPendingGoogleToken(null);
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
         setCodeError(null);
         setSetupCodeInput('');
         setConfirmSetupCodeInput('');
-        await fetchFounderOrders(creds);
-        showToast('New private security code activated! Old code permanently blocked.', 5000);
+        showToast('New private security code activated!', 5000);
       } else {
         setCodeError(
           typeof data?.error === 'string'
             ? data.error
-            : 'Unable to save new security code. Please choose a stronger code.'
+            : 'Unable to save new security code. Please choose a stronger custom code.'
         );
       }
     } catch {
@@ -407,28 +462,34 @@ export const AdminDispatchModal: React.FC = () => {
 
   const handleVerifyCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = emailInput.trim().toLowerCase();
     const cleanCode = codeInput.trim();
     if (!cleanCode) {
-      setCodeError('Please enter your security code.');
+      setCodeError('Please type your private security code manually.');
       return;
     }
     setIsAuthenticating(true);
     try {
+      const idToken = await getFreshGoogleToken();
+      if (!idToken) {
+        setAuthStep('email');
+        setEmailError('Google verification expired. Please sign in with Google again.');
+        return;
+      }
+
       const res = await fetch('/api/founder/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, code: cleanCode })
+        body: JSON.stringify({ firebaseIdToken: idToken, code: cleanCode })
       });
       const data = await tryParseJson(res);
-      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string') {
-        const creds = { email: cleanEmail, token: data.token };
+      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
+        const creds = { email: data.email, token: data.token };
         setSavedCreds(creds);
+        setPendingGoogleToken(null);
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
         setCodeError(null);
         setCodeInput('');
-        await fetchFounderOrders(creds);
       } else if (data?.setupRequired) {
         setCodeError(null);
         setCodeInput('');
@@ -437,7 +498,7 @@ export const AdminDispatchModal: React.FC = () => {
         setCodeError(
           typeof data?.error === 'string'
             ? data.error
-            : 'Incorrect security code. Please check and try again.'
+            : 'Incorrect security code. Please enter your private code manually.'
         );
       }
     } catch {
@@ -452,10 +513,12 @@ export const AdminDispatchModal: React.FC = () => {
       markWhatsappPromptDone(justVerifiedOrderId);
     }
     scrubLegacyCredentialStorage();
+    void disconnectFirebase();
     setSavedCreds(null);
     setIsAuthenticated(false);
     setAuthStep('email');
-    setEmailInput('');
+    setVerifiedEmail('');
+    setPendingGoogleToken(null);
     setCodeInput('');
     setSetupCodeInput('');
     setConfirmSetupCodeInput('');
@@ -472,8 +535,8 @@ export const AdminDispatchModal: React.FC = () => {
     e.preventDefault();
     if (!savedCreds) return;
     const trimmed = newCode.trim();
-    if (trimmed.length < 6) {
-      setCodeChangeMsg('New access code must be at least 6 characters.');
+    if (trimmed.length < 8) {
+      setCodeChangeMsg('New access code must be at least 8 characters.');
       return;
     }
     try {
@@ -511,8 +574,18 @@ export const AdminDispatchModal: React.FC = () => {
     const res = await fetchFounderOrders(savedCreds, true);
     setIsLoadingOrders(false);
     if (res.unauthorized) {
-      handleLockSession();
-      setCodeError(res.error || 'Session expired. Please sign in again.');
+      setSavedCreds(null);
+      setIsAuthenticated(false);
+      setCodeInput('');
+      if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
+        setVerifiedEmail(auth.currentUser.email || savedCreds.email);
+        setAuthStep('code');
+        setCodeError(res.error || 'Session expired — please re-enter your private code.');
+      } else {
+        void disconnectFirebase();
+        setAuthStep('email');
+        setEmailError(res.error || 'Session expired. Please sign in again.');
+      }
       return;
     }
     if (res.ok) {
@@ -832,10 +905,10 @@ export const AdminDispatchModal: React.FC = () => {
               </h3>
               <p className="text-xs text-[#8A7463] mt-1.5 leading-relaxed max-w-xs mx-auto">
                 {authStep === 'email'
-                  ? 'Sign in with your authorized founder Gmail address to continue.'
+                  ? 'Prove ownership with your authorized founder Google account. Automatic or saved passwords are blocked.'
                   : authStep === 'setup'
-                    ? 'The old code has been disabled. Create your brand-new private security code to lock this panel.'
-                    : 'Gmail verified. Enter your private security access code to view orders & analytics.'}
+                    ? 'Google verified. Create a brand-new manual private code (8+ chars with letters & numbers).'
+                    : 'Google verified. Manually type your private security access code to unlock.'}
               </p>
             </div>
 
@@ -845,7 +918,7 @@ export const AdminDispatchModal: React.FC = () => {
                   ? 'bg-[#C5A880]/20 border-[#C5A880] text-[#C5A880] font-bold'
                   : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 font-bold'
               }`}>
-                1. Gmail {authStep !== 'email' && '✓'}
+                1. Google Auth {authStep !== 'email' && '✓'}
               </span>
               <span className="text-[#8A7463]">→</span>
               <span className={`px-2.5 py-1 rounded-full border ${
@@ -853,30 +926,14 @@ export const AdminDispatchModal: React.FC = () => {
                   ? 'bg-[#C5A880]/20 border-[#C5A880] text-[#C5A880] font-bold'
                   : 'bg-[#121110] border-white/10 text-[#8A7463]'
               }`}>
-                {authStep === 'setup' ? '2. New Private Code' : '2. Access Code'}
+                {authStep === 'setup' ? '2. New Private Code' : '2. Manual Code'}
               </span>
             </div>
 
             {authStep === 'email' ? (
-              <form onSubmit={handleVerifyEmail} className="space-y-4 pt-1">
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-[#8A7463] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="email"
-                    value={emailInput}
-                    onChange={e => {
-                      setEmailInput(e.target.value);
-                      setEmailError(null);
-                    }}
-                    autoFocus
-                    autoComplete="email"
-                    placeholder="Enter authorized Gmail address"
-                    className={`w-full text-sm py-3.5 pl-10 pr-4 bg-[#121110] border rounded-xl outline-none transition-all text-[#FDFBF7] placeholder-[#8A7463]/70 ${
-                      emailError
-                        ? 'border-red-500 ring-2 ring-red-500/30'
-                        : 'border-[#C5A880]/40 focus:border-[#C5A880] focus:ring-2 focus:ring-[#C5A880]/20'
-                    }`}
-                  />
+              <div className="space-y-4 pt-1">
+                <div className="p-3 rounded-xl bg-[#121110] border border-[#C5A880]/20 text-[11px] text-[#E8DFD1]/80 leading-relaxed">
+                  Only the verified owner Google account can proceed, followed by your manual private access code (no autofill or automatic passwords).
                 </div>
 
                 {emailError && (
@@ -886,25 +943,27 @@ export const AdminDispatchModal: React.FC = () => {
                 )}
 
                 <button
-                  type="submit"
+                  type="button"
+                  onClick={handleGoogleVerify}
                   disabled={isAuthenticating}
                   className="w-full py-3.5 bg-gradient-to-r from-[#C5A880] to-[#A88B60] hover:from-[#d4b993] hover:to-[#bfa378] text-[#121110] font-bold text-xs tracking-widest uppercase rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer font-sans disabled:opacity-60"
                 >
-                  <span>{isAuthenticating ? 'VERIFYING...' : 'VERIFY GMAIL & CONTINUE'}</span>
+                  <span>{isAuthenticating ? 'VERIFYING GOOGLE...' : 'VERIFY OWNER WITH GOOGLE'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
-              </form>
+              </div>
             ) : authStep === 'setup' ? (
-              <form onSubmit={handleSetupFirstCode} className="space-y-3.5 pt-1 text-left">
+              <form onSubmit={handleSetupFirstCode} autoComplete="off" className="space-y-3.5 pt-1 text-left">
                 <div className="px-3.5 py-2 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
                   <span className="flex items-center gap-2 text-emerald-300 font-mono truncate">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{emailInput.trim().toLowerCase()}</span>
+                    <span className="truncate">{verifiedEmail}</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       setAuthStep('email');
+                      setPendingGoogleToken(null);
                       setSetupCodeInput('');
                       setConfirmSetupCodeInput('');
                       setCodeError(null);
@@ -912,27 +971,36 @@ export const AdminDispatchModal: React.FC = () => {
                     className="text-[11px] text-[#C5A880] hover:underline font-semibold shrink-0 ml-2 flex items-center gap-1 cursor-pointer"
                   >
                     <ArrowLeft className="w-3 h-3" />
-                    <span>Change</span>
+                    <span>Switch</span>
                   </button>
                 </div>
 
                 <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200 leading-relaxed">
-                  Your old code was wiped and permanently blocked. Set a brand-new private code (min 6 characters) that only you know.
+                  Type a custom private code (8+ chars, letters + numbers/symbols). Browser autofill &amp; automatic/simple codes are blocked.
                 </div>
 
                 <div className="relative">
                   <input
-                    type={showCode ? 'text' : 'password'}
-                    maxLength={40}
+                    type="text"
+                    name="founder_manual_setup_entry"
+                    maxLength={64}
                     value={setupCodeInput}
                     onChange={e => {
                       setSetupCodeInput(e.target.value);
                       setCodeError(null);
                     }}
-                    autoFocus
-                    autoComplete="new-password"
-                    placeholder="New private access code (min 6 chars)"
-                    className="w-full text-sm font-mono py-3 pl-4 pr-10 bg-[#121110] border border-[#C5A880]/40 focus:border-[#C5A880] rounded-xl outline-none text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                    placeholder="Type private code (min 8 chars, letters + numbers)"
+                    className={`w-full text-sm font-mono py-3 pl-4 pr-10 bg-[#121110] border border-[#C5A880]/40 focus:border-[#C5A880] rounded-xl outline-none text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70 ${
+                      showCode ? '' : 'secure-code-mask'
+                    }`}
                   />
                   <button
                     type="button"
@@ -945,16 +1013,26 @@ export const AdminDispatchModal: React.FC = () => {
                 </div>
 
                 <input
-                  type={showCode ? 'text' : 'password'}
-                  maxLength={40}
+                  type="text"
+                  name="founder_manual_setup_confirm"
+                  maxLength={64}
                   value={confirmSetupCodeInput}
                   onChange={e => {
                     setConfirmSetupCodeInput(e.target.value);
                     setCodeError(null);
                   }}
-                  autoComplete="new-password"
-                  placeholder="Confirm new private access code"
-                  className="w-full text-sm font-mono py-3 px-4 bg-[#121110] border border-[#C5A880]/40 focus:border-[#C5A880] rounded-xl outline-none text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  placeholder="Re-type private access code manually"
+                  className={`w-full text-sm font-mono py-3 px-4 bg-[#121110] border border-[#C5A880]/40 focus:border-[#C5A880] rounded-xl outline-none text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70 ${
+                    showCode ? '' : 'secure-code-mask'
+                  }`}
                 />
 
                 {codeError && (
@@ -973,39 +1051,49 @@ export const AdminDispatchModal: React.FC = () => {
                 </button>
               </form>
             ) : (
-              <form onSubmit={handleVerifyCode} className="space-y-4 pt-1">
+              <form onSubmit={handleVerifyCode} autoComplete="off" className="space-y-4 pt-1">
                 <div className="px-3.5 py-2 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
                   <span className="flex items-center gap-2 text-emerald-300 font-mono truncate">
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{emailInput.trim().toLowerCase()}</span>
+                    <span className="truncate">{verifiedEmail}</span>
                   </span>
                   <button
                     type="button"
                     onClick={() => {
                       setAuthStep('email');
+                      setPendingGoogleToken(null);
                       setCodeInput('');
                       setCodeError(null);
                     }}
                     className="text-[11px] text-[#C5A880] hover:underline font-semibold shrink-0 ml-2 flex items-center gap-1 cursor-pointer"
                   >
                     <ArrowLeft className="w-3 h-3" />
-                    <span>Change</span>
+                    <span>Switch</span>
                   </button>
                 </div>
 
                 <div className="relative">
                   <input
-                    type={showCode ? 'text' : 'password'}
-                    maxLength={40}
+                    type="text"
+                    name="founder_manual_access_entry"
+                    maxLength={64}
                     value={codeInput}
                     onChange={e => {
                       setCodeInput(e.target.value);
                       setCodeError(null);
                     }}
-                    autoFocus
-                    autoComplete="current-password"
-                    placeholder="Enter security access code"
-                    className={`w-full text-center text-lg tracking-[0.2em] font-mono py-3.5 px-10 bg-[#121110] border rounded-xl outline-none transition-all text-[#FDFBF7] placeholder:text-xs placeholder:tracking-normal placeholder:font-sans placeholder-[#8A7463]/70 ${
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                    placeholder="Type private code manually (no autofill)"
+                    className={`w-full text-center text-base tracking-[0.18em] font-mono py-3.5 px-10 bg-[#121110] border rounded-xl outline-none transition-all text-[#FDFBF7] placeholder:text-xs placeholder:tracking-normal placeholder:font-sans placeholder-[#8A7463]/70 ${
+                      showCode ? '' : 'secure-code-mask'
+                    } ${
                       codeError
                         ? 'border-red-500 ring-2 ring-red-500/30'
                         : 'border-[#C5A880]/40 focus:border-[#C5A880] focus:ring-2 focus:ring-[#C5A880]/20'
@@ -1040,7 +1128,7 @@ export const AdminDispatchModal: React.FC = () => {
 
             <div className="pt-2 text-[11px] text-[#8A7463] flex items-center justify-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Two-step encrypted gate. Founder access only.</span>
+              <span>Google-verified &amp; manual code gate. No automatic passwords.</span>
             </div>
           </div>
         </div>
@@ -1171,7 +1259,11 @@ export const AdminDispatchModal: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setShowChangeCode(!showChangeCode)}
+              onClick={() => {
+                setShowChangeCode(prev => !prev);
+                setNewCode('');
+                setCodeChangeMsg(null);
+              }}
               className="px-2.5 py-1.5 bg-[#23201D] hover:bg-[#322E2A] text-[#C5A880] text-[11px] font-semibold rounded-lg border border-[#C5A880]/30 transition-colors cursor-pointer hidden sm:flex items-center gap-1.5"
               title="Change Security Access Code"
             >
@@ -1207,20 +1299,28 @@ export const AdminDispatchModal: React.FC = () => {
               <Key className="w-3.5 h-3.5" />
               <span>
                 {envCodeConfigured
-                  ? 'Security Code Managed via Secrets (FOUNDER_ACCESS_CODE)'
+                  ? 'Security Code Managed via Private Server Secrets'
                   : 'Update Private Access Code (signs out all other devices):'}
               </span>
             </span>
             {!envCodeConfigured && (
-              <form onSubmit={handleSaveNewCode} className="flex items-center gap-2 w-full sm:w-auto">
+              <form onSubmit={handleSaveNewCode} autoComplete="off" className="flex items-center gap-2 w-full sm:w-auto">
                 <input
-                  type="password"
-                  maxLength={40}
+                  type="text"
+                  name="founder_manual_change_code"
+                  maxLength={64}
                   value={newCode}
                   onChange={e => setNewCode(e.target.value)}
-                  autoComplete="new-password"
-                  placeholder="New code (min 6 chars)"
-                  className="px-3 py-1.5 bg-[#121110] border border-[#C5A880]/40 rounded-lg text-xs font-mono text-white outline-none w-48"
+                  autoComplete="off"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                  placeholder="New code (8+ chars, letters & numbers)"
+                  className="px-3 py-1.5 bg-[#121110] border border-[#C5A880]/40 rounded-lg text-xs font-mono text-white outline-none w-56 secure-code-mask"
                 />
                 <button
                   type="submit"
@@ -1494,8 +1594,7 @@ export const AdminDispatchModal: React.FC = () => {
                       <span>Firebase Cloud Sync &amp; Order Retrieval</span>
                     </div>
                     <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
-                      Connect with <span className="font-mono text-[#C5A880]">digitalssanchiagarwal@gmail.com</span> or{' '}
-                      <span className="font-mono text-[#C5A880]">guddan1102@gmail.com</span> to sync every confirmed order, deletion, and Total Sales update live across all Founder Panels.
+                      Connect with your authorized founder Google account to sync every confirmed order, deletion, and Total Sales update live across all Founder Panels.
                     </p>
                     {firebaseStatusMsg && (
                       <div className="text-[11px] text-amber-300 mt-1 font-medium">
@@ -1696,19 +1795,17 @@ export const AdminDispatchModal: React.FC = () => {
               </div>
 
               <div className="flex flex-wrap items-center gap-1.5">
-                {(awaitingPaymentCount > 0 || statusFilter === 'PENDING') && (
-                  <button
-                    type="button"
-                    onClick={() => setStatusFilter('PENDING')}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer border ${
-                      statusFilter === 'PENDING'
-                        ? 'bg-amber-400 text-[#121110] border-amber-400'
-                        : 'bg-amber-950/40 text-amber-300 border-amber-500/30 hover:border-amber-400'
-                    }`}
-                  >
-                    Awaiting Confirmation ({awaitingPaymentCount})
-                  </button>
-                )}
+                <button
+                  type="button"
+                  onClick={() => setStatusFilter('PENDING')}
+                  className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all cursor-pointer border ${
+                    statusFilter === 'PENDING'
+                      ? 'bg-amber-400 text-[#121110] border-amber-400'
+                      : 'bg-amber-950/40 text-amber-300 border-amber-500/30 hover:border-amber-400'
+                  }`}
+                >
+                  Awaiting Confirmation ({awaitingPaymentCount})
+                </button>
 
                 {statusFilter === 'PENDING' && legacyAwaitingCount > 0 && (
                   <button
@@ -2705,7 +2802,7 @@ export const AdminDispatchModal: React.FC = () => {
               </div>
 
               <p className="text-xs text-[#E8DFD1]/80 leading-relaxed mb-4">
-                Payments arrive directly on your connected UPI ID <code className="font-mono text-[#C5A880]">{cfgUpiId || USER_UPI_ID}</code>. Order alerts are formatted for your WhatsApp number <strong>{ADMIN_PHONE}</strong>. To enable silent background WhatsApp alerts on every new &amp; verified order, set <code className="font-mono text-[#C5A880]">CALLMEBOT_API_KEY</code> or <code className="font-mono text-[#C5A880]">WHATSAPP_WEBHOOK_URL</code> in your server environment.
+                Payments arrive directly on your connected UPI ID <code className="font-mono text-[#C5A880]">{cfgUpiId || USER_UPI_ID}</code>. Order alerts are formatted for your WhatsApp number <strong>{ADMIN_PHONE}</strong> and can trigger silent background alerts when configured in your server Secrets.
               </p>
 
               <div className="bg-[#121110] p-4 rounded-xl border border-[#C5A880]/30 font-mono text-xs text-[#C5A880] space-y-1 select-all">

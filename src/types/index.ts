@@ -147,8 +147,8 @@ export interface Review {
   tag?: string;
 }
 
-// Orders created from this moment onwards remain in the Awaiting List until the founder explicitly removes or confirms them.
-export const AWAITING_PERSIST_FROM_ISO = '2026-12-11T10:29:00.000Z';
+// Orders created from today (Dec 11 IST) onwards remain in the Awaiting List until the founder explicitly removes or confirms them.
+export const AWAITING_PERSIST_FROM_ISO = '2026-12-10T18:30:00.000Z';
 const AWAITING_PERSIST_FROM_MS = Date.parse(AWAITING_PERSIST_FROM_ISO);
 
 export function isFromAwaitingPersistEpoch(order: Pick<Order, 'createdAt'>): boolean {

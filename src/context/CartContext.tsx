@@ -196,8 +196,16 @@ function normalizeStoredOrder(raw: unknown): Order | null {
     upperStatus === 'DISPATCHED' ||
     upperStatus === 'OUT_FOR_DELIVERY' ||
     upperStatus === 'DELIVERED';
+  const normalizedItems = Array.isArray(o.items)
+    ? o.items.map(it =>
+        it && typeof it.image === 'string' && /^\/assets\/(?!brand\/)[^/]+\//.test(it.image)
+          ? { ...it, image: it.image.replace(/^\/assets\/[^/]+\//, '/assets/brand/') }
+          : it
+      )
+    : o.items;
   return {
     ...o,
+    items: normalizedItems,
     paymentStatus: isConfirmedPaid
       ? 'PAID'
       : upperPay === 'FAILED' || upperStatus === 'PAYMENT_FAILED'
@@ -612,6 +620,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const localDeletedIdsRef = useRef<Set<string>>(new Set());
   const cloudDeletedIdsRef = useRef<Set<string>>(new Set());
   const hasSyncedCloudTombstonesRef = useRef<boolean>(false);
+  const hasLoadedCloudOrdersRef = useRef<boolean>(false);
   const lastFounderCredsRef = useRef<FounderAuthHeaders | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState(false);
@@ -657,38 +666,87 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     if (!isFirebaseAuthReady || !isCloudSyncActive) {
       hasSyncedCloudTombstonesRef.current = false;
+      hasLoadedCloudOrdersRef.current = false;
       cloudDeletedIdsRef.current = new Set();
       return;
     }
 
     hasSyncedCloudTombstonesRef.current = false;
+    hasLoadedCloudOrdersRef.current = false;
+
+    const reconcileWhenReady = () => {
+      if (!hasSyncedCloudTombstonesRef.current || !hasLoadedCloudOrdersRef.current) return;
+      const purgedSet = getEffectivePurgedSet();
+      const fsMap = firestoreMapRef.current;
+
+      const purgedInFs = Array.from(fsMap.keys()).filter(id => purgedSet.has(id));
+      if (purgedInFs.length > 0) {
+        for (const id of purgedInFs) fsMap.delete(id);
+        void fsMarkOrdersDeleted(purgedInFs).catch(() => {});
+      }
+
+      const cleanCloudOrders = Array.from(fsMap.values()).filter(o => !purgedSet.has(o.id));
+      const { merged } = mergeAuthoritativeOrders(
+        cleanCloudOrders,
+        ordersRef.current,
+        purgedSet
+      );
+      ordersRef.current = merged;
+      setOrders(merged);
+
+      const paidToHeal = merged.filter(ord => {
+        if (ord.paymentStatus !== 'PAID' || purgedSet.has(ord.id)) return false;
+        const fsOrd = fsMap.get(ord.id);
+        return !fsOrd || fsOrd.paymentStatus !== 'PAID' || DELIVERY_RANK[ord.orderStatus] > DELIVERY_RANK[fsOrd.orderStatus];
+      });
+      if (paidToHeal.length > 0) {
+        void fsSyncPaidOrdersToCloud(paidToHeal, fsMap, purgedSet).catch(err => {
+          console.warn('Firestore PAID-order sync warning:', err);
+        });
+      }
+
+      const awaitingToHeal = merged.filter(
+        ord =>
+          ord.paymentStatus === 'PENDING' &&
+          isFromAwaitingPersistEpoch(ord) &&
+          !purgedSet.has(ord.id) &&
+          !fsMap.has(ord.id)
+      );
+      if (awaitingToHeal.length > 0) {
+        void fsSyncAwaitingOrdersToCloud(awaitingToHeal, fsMap, purgedSet).catch(err => {
+          console.warn('Firestore awaiting-order sync warning:', err);
+        });
+      }
+    };
 
     const unsubDeleted = fsWatchDeletedOrders(
       deletedIds => {
         hasSyncedCloudTombstonesRef.current = true;
         cloudDeletedIdsRef.current = new Set(deletedIds);
 
-        if (deletedIds.length === 0) return;
+        if (deletedIds.length > 0) {
+          const mergedPurged = new Set([
+            ...readPurgedIds(),
+            ...localDeletedIdsRef.current,
+            ...deletedIds,
+          ]);
+          const purgeSet = addPurgedIdsAndCleanStorage(Array.from(mergedPurged));
 
-        const mergedPurged = new Set([
-          ...readPurgedIds(),
-          ...localDeletedIdsRef.current,
-          ...deletedIds,
-        ]);
-        const purgeSet = addPurgedIdsAndCleanStorage(Array.from(mergedPurged));
+          for (const id of purgeSet) {
+            firestoreMapRef.current.delete(id);
+          }
 
-        for (const id of purgeSet) {
-          firestoreMapRef.current.delete(id);
+          const removedAnyFromState = ordersRef.current.some(o => purgeSet.has(o.id));
+          if (removedAnyFromState) {
+            const filtered = ordersRef.current.filter(o => !purgeSet.has(o.id));
+            ordersRef.current = filtered;
+            setOrders(filtered);
+          }
+
+          void syncPurgedOrdersWithBackend(deletedIds);
         }
 
-        const removedAnyFromState = ordersRef.current.some(o => purgeSet.has(o.id));
-        if (removedAnyFromState) {
-          const filtered = ordersRef.current.filter(o => !purgeSet.has(o.id));
-          ordersRef.current = filtered;
-          setOrders(filtered);
-        }
-
-        void syncPurgedOrdersWithBackend(deletedIds);
+        reconcileWhenReady();
       },
       err => {
         console.warn('Firestore deleted-orders listener notice:', err);
@@ -697,6 +755,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const unsubOrders = fsWatchAllOrders(
       (cloudOrders, fsMap) => {
+        hasLoadedCloudOrdersRef.current = true;
         const purgedSet = getEffectivePurgedSet();
         const purgedInCloud = cloudOrders.filter(o => purgedSet.has(o.id)).map(o => o.id);
         if (purgedInCloud.length > 0) {
@@ -706,7 +765,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firestoreMapRef.current = fsMap;
 
         const cleanCloudOrders = cloudOrders.filter(o => !purgedSet.has(o.id));
-        const { merged, needsServerHeal } = mergeAuthoritativeOrders(
+        const { merged } = mergeAuthoritativeOrders(
           cleanCloudOrders,
           ordersRef.current,
           purgedSet
@@ -714,23 +773,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ordersRef.current = merged;
         setOrders(merged);
 
-        // Wait until deletedOrders tombstone snapshot has loaded before healing any local PAID or new awaiting orders back to Firestore
-        if (hasSyncedCloudTombstonesRef.current) {
-          const paidToHeal = needsServerHeal.filter(o => o.paymentStatus === 'PAID');
-          if (paidToHeal.length > 0) {
-            void fsSyncPaidOrdersToCloud(paidToHeal, fsMap, purgedSet).catch(err => {
-              console.warn('Firestore PAID-order sync warning:', err);
-            });
-          }
-          const awaitingToHeal = merged.filter(
-            ord => ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord) && !purgedSet.has(ord.id) && !fsMap.has(ord.id)
-          );
-          if (awaitingToHeal.length > 0) {
-            void fsSyncAwaitingOrdersToCloud(awaitingToHeal, fsMap, purgedSet).catch(err => {
-              console.warn('Firestore awaiting-order sync warning:', err);
-            });
-          }
-        }
+        reconcileWhenReady();
       },
       err => {
         console.warn('Firestore listener notice:', err);
@@ -1037,7 +1080,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           const fsOrders = Array.from(firestoreMapRef.current.values()).filter(o => !purgedSet.has(o.id));
-          const { merged, needsServerHeal } = mergeAuthoritativeOrders(
+          const { merged } = mergeAuthoritativeOrders(
             [...fsOrders, ...serverOrders],
             ordersRef.current,
             purgedSet
@@ -1066,19 +1109,32 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
 
-          const srvIdSet = new Set(serverOrders.map(o => o.id));
-          const fsHasNewPending = fsOrders.some(o => o.paymentStatus === 'PENDING' && !srvIdSet.has(o.id));
-          if (needsServerHeal.length > 0 || fsOrders.some(o => o.paymentStatus === 'PAID') || fsHasNewPending) {
-            if (merged.length > 0 || purgedSet.size > 0) {
-              void fetch('/api/orders/sync-cloud', {
-                method: 'POST',
-                headers: buildFounderHeaders(founderAuth, true),
-                body: JSON.stringify({
-                  orders: merged,
-                  purgedIds: Array.from(purgedSet),
-                }),
-              }).catch(() => {});
+          const srvMap = new Map(serverOrders.map(o => [o.id, o]));
+          const serverNeedsSync = merged.some(ord => {
+            if (purgedSet.has(ord.id)) return false;
+            const srv = srvMap.get(ord.id);
+            if (!srv) {
+              return (
+                ord.paymentStatus === 'PAID' ||
+                (ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord)) ||
+                firestoreMapRef.current.has(ord.id)
+              );
             }
+            if (ord.paymentStatus === 'PAID' && srv.paymentStatus !== 'PAID') return true;
+            if (ord.paymentStatus === 'PAID' && DELIVERY_RANK[ord.orderStatus] > DELIVERY_RANK[srv.orderStatus]) return true;
+            if (ord.paymentStatus === 'FAILED' && srv.paymentStatus === 'PENDING') return true;
+            if (ord.paymentInitiated && !srv.paymentInitiated) return true;
+            return false;
+          });
+          if (serverNeedsSync && (merged.length > 0 || purgedSet.size > 0)) {
+            void fetch('/api/orders/sync-cloud', {
+              method: 'POST',
+              headers: buildFounderHeaders(founderAuth, true),
+              body: JSON.stringify({
+                orders: merged,
+                purgedIds: Array.from(purgedSet),
+              }),
+            }).catch(() => {});
           }
           return { ok: true };
         }
@@ -1145,6 +1201,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isCloudSyncActiveRef.current && targetOrder) {
         try {
           await fsUpdateDeliveryStatus(targetOrder, status, firestoreMapRef.current.has(orderId));
+          firestoreMapRef.current.set(orderId, { ...targetOrder, orderStatus: status });
         } catch (err) {
           console.error('Firestore status update error:', err);
           return { ok: false, error: 'Unable to update delivery status in Cloud Sync.' };
@@ -1232,6 +1289,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isCloudSyncActiveRef.current && targetOrder) {
         try {
           await fsConfirmOrderPaid(targetOrder, effectiveRef, firestoreMapRef.current.has(orderId));
+          if (confirmedLocalOrder) {
+            firestoreMapRef.current.set(orderId, confirmedLocalOrder);
+          }
         } catch (err) {
           console.warn('Firestore confirm order notice:', err);
         }
@@ -1291,6 +1351,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isCloudSyncActiveRef.current && targetOrder) {
         try {
           await fsMarkOrderFailed(targetOrder, reason, firestoreMapRef.current.has(orderId));
+          firestoreMapRef.current.set(orderId, {
+            ...targetOrder,
+            paymentStatus: 'FAILED',
+            orderStatus: 'PAYMENT_FAILED',
+            paymentFailureReason: reason,
+          });
         } catch (err) {
           console.warn('Firestore mark-failed notice:', err);
         }
@@ -1372,8 +1438,17 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const cleanPincode = (payload.pincode || '400001').replace(/\D/g, '').slice(0, 6).padEnd(6, '0');
       const effectiveRef = payload.utrRef?.trim() || (isPaid ? `UPI-RCVD-${Date.now().toString().slice(-6)}` : undefined);
 
+      const existingIds = new Set([
+        ...ordersRef.current.map(o => o.id),
+        ...Array.from(firestoreMapRef.current.keys()),
+      ]);
+      let candidateOrderId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      for (let attempt = 0; attempt < 25 && existingIds.has(candidateOrderId); attempt++) {
+        candidateOrderId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      }
+
       const newOrder: Order = {
-        id: `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+        id: candidateOrderId,
         createdAt: orderTimestampIso,
         customerPhone: formattedPhone,
         deliveryAddress: {
@@ -1419,6 +1494,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isCloudSyncActiveRef.current) {
         try {
           await fsCreateManualOrder(newOrder);
+          firestoreMapRef.current.set(newOrder.id, newOrder);
         } catch (err) {
           console.warn('Firestore manual order create notice (saved locally/server):', err);
         }
@@ -1682,7 +1758,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             totalCount: 0,
             paidCount: 0,
             pendingCount: 0,
-            message: 'Please select digitalssanchiagarwal@gmail.com or guddan1102@gmail.com in Google Sign-In.',
+            message: 'Access denied. Please sign in with an authorized founder Google account.',
           };
         }
 

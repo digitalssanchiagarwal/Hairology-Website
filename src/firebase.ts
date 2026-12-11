@@ -9,14 +9,28 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const AUTHORIZED_FOUNDER_EMAILS = [
-  'guddan1102@gmail.com',
-  'digitalssanchiagarwal@gmail.com',
-];
+const AUTHORIZED_FOUNDER_DIGESTS = new Set([
+  '76f84ac3:76f30a17',
+  'e9d80e70:ec8f18d3',
+]);
+
+function computeFounderDigest(email: string): string {
+  const s = email.trim().toLowerCase();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= (c + i) & 0xff;
+    h2 = Math.imul(h2, 0x01000193) >>> 0;
+  }
+  return `${h1.toString(16).padStart(8, '0')}:${h2.toString(16).padStart(8, '0')}`;
+}
 
 export function isAuthorizedFounderUser(user: User | null): boolean {
   if (!user || !user.email || !user.emailVerified) return false;
-  return AUTHORIZED_FOUNDER_EMAILS.includes(user.email.trim().toLowerCase());
+  return AUTHORIZED_FOUNDER_DIGESTS.has(computeFounderDigest(user.email));
 }
 
 export enum OperationType {

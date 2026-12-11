@@ -18,7 +18,7 @@
         "productName": "The Hairology Trio",
         "price": 1299,
         "productId": "the-trio",
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "variantLabel": "Complete Trio (3 x 250 ml)",
         "quantity": 1
       }
@@ -57,7 +57,7 @@
         "productId": "hot-water-shampoo",
         "productName": "Hot Water Shampoo (Heat Shield + Clarify)",
         "mrp": 499,
-        "image": "/assets/aistudio/hot_water_front.webp",
+        "image": "/assets/brand/hot_water_front.webp",
         "price": 449
       }
     ],
@@ -95,7 +95,7 @@
         "productId": "the-trio",
         "variantLabel": "Complete Trio (3 x 250 ml)",
         "price": 1299,
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "productName": "The Hairology Trio"
       }
     ],
@@ -132,7 +132,7 @@
         "productName": "The Hairology Trio",
         "variantLabel": "Complete Trio (3 x 250 ml)",
         "mrp": 1599,
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "price": 1299,
         "quantity": 2
       }
@@ -167,7 +167,7 @@
       {
         "variantId": "trio-full",
         "productId": "the-trio",
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "quantity": 1,
         "price": 1299,
         "mrp": 1599,
@@ -205,7 +205,7 @@
       {
         "price": 1299,
         "variantLabel": "Complete Trio (3 x 250 ml)",
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "mrp": 1599,
         "productName": "The Hairology Trio",
         "quantity": 1,
@@ -244,7 +244,7 @@
         "variantId": "trio-full",
         "variantLabel": "Complete Trio (3 x 250 ml)",
         "productId": "the-trio",
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "productName": "The Hairology Trio",
         "price": 1299,
         "quantity": 1,
@@ -280,7 +280,7 @@
     "items": [
       {
         "variantLabel": "Full Size Combo (2 x 250 ml)",
-        "image": "/assets/aistudio/IMG_4047_6434eb6d.PNG",
+        "image": "/assets/brand/IMG_4047_6434eb6d.PNG",
         "productId": "hot-water-rosemary-duo",
         "productName": "Hot Water Shampoo + Rosemary Conditioner",
         "price": 949,
@@ -318,7 +318,7 @@
     "items": [
       {
         "price": 1299,
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "mrp": 1599,
         "variantId": "trio-full",
         "productId": "the-trio",
@@ -359,7 +359,7 @@
         "productName": "The Hairology Duo (Clarify & Reconstruct)",
         "mrp": 999,
         "productId": "the-duo",
-        "image": "/assets/aistudio/duo_hero.webp",
+        "image": "/assets/brand/duo_hero.webp",
         "variantId": "duo-full",
         "price": 849,
         "quantity": 1
@@ -396,7 +396,7 @@
         "variantLabel": "Full Size Duo (2 x 250 ml)",
         "productName": "The Hairology Duo (Clarify & Reconstruct)",
         "productId": "the-duo",
-        "image": "/assets/aistudio/duo_hero.webp",
+        "image": "/assets/brand/duo_hero.webp",
         "variantId": "duo-full",
         "price": 849,
         "quantity": 1,
@@ -434,7 +434,7 @@
         "price": 849,
         "variantLabel": "Full Size Duo (2 x 250 ml)",
         "mrp": 999,
-        "image": "/assets/aistudio/duo_hero.webp",
+        "image": "/assets/brand/duo_hero.webp",
         "quantity": 1,
         "productId": "the-duo",
         "variantId": "duo-full",
@@ -470,7 +470,7 @@
     "items": [
       {
         "variantLabel": "Complete Trio (3 x 250 ml)",
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "productId": "the-trio",
         "price": 1299,
         "variantId": "trio-full",
@@ -507,7 +507,7 @@
     },
     "items": [
       {
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "price": 1299,
         "productId": "the-trio",
         "variantId": "trio-full",
@@ -545,7 +545,7 @@
     },
     "items": [
       {
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG",
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG",
         "price": 1299,
         "variantId": "trio-full",
         "productId": "the-trio",
@@ -590,7 +590,7 @@
         "price": 1299,
         "mrp": 1599,
         "quantity": 1,
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG"
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG"
       }
     ],
     "subtotal": 1299,
@@ -627,7 +627,7 @@
         "price": 1299,
         "mrp": 1599,
         "quantity": 1,
-        "image": "/assets/aistudio/IMG_4051_0f6651aa.PNG"
+        "image": "/assets/brand/IMG_4051_0f6651aa.PNG"
       }
     ],
     "subtotal": 1299,

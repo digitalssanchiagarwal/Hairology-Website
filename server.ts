@@ -22,6 +22,13 @@ const PORT = resolvePort();
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.use((req, _res, next) => {
+    if (/^\/assets\/(?!brand\/)[^/]+\//.test(req.url)) {
+      req.url = req.url.replace(/^\/assets\/[^/]+\//, '/assets/brand/');
+    }
+    next();
+  });
   attachApiRoutes(app);
 
   if (process.env.NODE_ENV !== 'production') {
