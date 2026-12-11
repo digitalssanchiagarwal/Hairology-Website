@@ -2,6 +2,7 @@ import express from 'express';
 import type { Request, Response, NextFunction } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isFromAwaitingPersistEpoch } from '../src/types/index.ts';
 import type { Order, OrderAnalytics, ProductSalesMetric } from '../src/types/index.ts';
 
 export const AUTHORIZED_FOUNDER_EMAILS = [
@@ -786,14 +787,16 @@ export function attachApiRoutes(app: express.Express): void {
 
   app.post('/api/orders/reset', requireFounderAuth, (_req, res) => {
     const all = readOrders();
-    const unpaidIds = all.filter(o => o.paymentStatus !== 'PAID').map(o => o.id);
-    const dismissedIds = addDismissedIds(unpaidIds);
-    const paidOnly = all
-      .filter(o => o.paymentStatus === 'PAID')
+    const legacyUnpaidIds = all
+      .filter(o => o.paymentStatus !== 'PAID' && !isFromAwaitingPersistEpoch(o))
+      .map(o => o.id);
+    const dismissedIds = addDismissedIds(legacyUnpaidIds);
+    const preserved = all
+      .filter(o => o.paymentStatus === 'PAID' || (o.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(o)))
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    writeOrders(paidOnly);
-    const analytics = computeOrderAnalytics(paidOnly);
-    res.json({ success: true, orders: paidOnly, analytics, dismissedIds });
+    writeOrders(preserved);
+    const analytics = computeOrderAnalytics(preserved);
+    res.json({ success: true, orders: preserved, analytics, dismissedIds });
   });
 
   app.post('/api/orders/sync-cloud', requireFounderAuth, (req, res) => {
@@ -806,12 +809,7 @@ export function attachApiRoutes(app: express.Express): void {
         addPurgedOrderIds(incomingPurgedIds);
         addDismissedIds(incomingPurgedIds);
       }
-      const forceRestoreAll = req.body?.forceRestoreAll === true;
-      if (forceRestoreAll) {
-        ensureDataDir();
-        fs.writeFileSync(DISMISSED_FILE, JSON.stringify([], null, 2), 'utf-8');
-      }
-      const dismissedSet = forceRestoreAll ? new Set<string>() : new Set(readDismissedIds());
+      const dismissedSet = new Set(readDismissedIds());
       const purgedSet = new Set(readPurgedOrderIds());
       const currentOrders = readOrders().filter(o => !purgedSet.has(o.id));
       const deliveryRank: Record<Order['orderStatus'], number> = {
@@ -830,7 +828,8 @@ export function attachApiRoutes(app: express.Express): void {
       for (const ord of incomingOrders) {
         if (!ord || typeof ord.id !== 'string' || !ord.id) continue;
         if (purgedSet.has(ord.id)) continue;
-        if (!forceRestoreAll && ord.paymentStatus !== 'PAID' && dismissedSet.has(ord.id)) continue;
+        const isProtectedNewAwaiting = ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord);
+        if (ord.paymentStatus !== 'PAID' && !isProtectedNewAwaiting && dismissedSet.has(ord.id)) continue;
         if (ord.paymentStatus === 'PAID') {
           removeDismissedIdFromDisk(ord.id);
         }
@@ -1169,27 +1168,29 @@ export function attachApiRoutes(app: express.Express): void {
     }
   });
 
-  // Founder-only remove all unpaid/visitor entries while preserving every PAID order
+  // Founder-only remove legacy unpaid/visitor entries while preserving PAID orders & new awaiting orders from now onwards
   app.post('/api/orders/clear-unpaid', requireFounderAuth, (_req, res) => {
     try {
       const orders = readOrders();
-      const unpaidIds = orders.filter(o => o.paymentStatus !== 'PAID').map(o => o.id);
-      const dismissedIds = addDismissedIds(unpaidIds);
-      const paidOnly = orders
-        .filter(o => o.paymentStatus === 'PAID')
+      const legacyUnpaidIds = orders
+        .filter(o => o.paymentStatus !== 'PAID' && !isFromAwaitingPersistEpoch(o))
+        .map(o => o.id);
+      const dismissedIds = addDismissedIds(legacyUnpaidIds);
+      const preserved = orders
+        .filter(o => o.paymentStatus === 'PAID' || (o.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(o)))
         .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-      const removedCount = orders.length - paidOnly.length;
-      writeOrders(paidOnly);
+      const removedCount = orders.length - preserved.length;
+      writeOrders(preserved);
       res.json({
         success: true,
         removedCount,
-        orders: paidOnly,
-        analytics: computeOrderAnalytics(paidOnly),
+        orders: preserved,
+        analytics: computeOrderAnalytics(preserved),
         dismissedIds,
       });
     } catch (err) {
       console.error('Clear unpaid orders error:', err);
-      res.status(500).json({ error: 'Unable to clear unpaid entries.' });
+      res.status(500).json({ error: 'Unable to clear legacy unpaid entries.' });
     }
   });
 

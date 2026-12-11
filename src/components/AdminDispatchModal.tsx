@@ -35,7 +35,7 @@ import {
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { ADMIN_PHONE, PRODUCTS, USER_UPI_ID } from '../data/products';
-import { Order } from '../types';
+import { Order, isFromAwaitingPersistEpoch } from '../types';
 import { auth, isAuthorizedFounderUser } from '../firebase';
 import { fsGetPaymentConfig, fsSavePaymentConfig } from '../services/firestoreOrders';
 
@@ -543,6 +543,7 @@ export const AdminDispatchModal: React.FC = () => {
     ord => ord.paymentStatus !== 'PAID' && ord.paymentStatus !== 'FAILED' && ord.orderStatus !== 'PAYMENT_FAILED'
   );
   const awaitingPaymentCount = awaitingOrders.length;
+  const legacyAwaitingCount = awaitingOrders.filter(o => !isFromAwaitingPersistEpoch(o)).length;
   const trimmedSearch = orderSearchQuery.trim();
 
   const filteredOrders = visibleOrders.filter(ord => {
@@ -1608,15 +1609,16 @@ export const AdminDispatchModal: React.FC = () => {
                   </button>
                 )}
 
-                {statusFilter === 'PENDING' && awaitingPaymentCount > 0 && (
+                {statusFilter === 'PENDING' && legacyAwaitingCount > 0 && (
                   <button
                     type="button"
                     onClick={handleClearAllUnpaidOrders}
                     disabled={isClearingUnpaid}
                     className="px-2.5 py-1 bg-red-950/60 hover:bg-red-900/70 text-red-200 border border-red-500/40 rounded-lg text-[10px] font-bold uppercase tracking-wider cursor-pointer flex items-center gap-1.5 disabled:opacity-60"
+                    title="Clears only older legacy visitors from before today; active awaiting orders stay until removed individually"
                   >
                     <Trash2 className="w-3 h-3" />
-                    <span>{isClearingUnpaid ? 'Cleaning...' : 'Remove Non-Paying Visitors'}</span>
+                    <span>{isClearingUnpaid ? 'Cleaning...' : `Clear Legacy Visitors (${legacyAwaitingCount})`}</span>
                   </button>
                 )}
               </div>
@@ -1907,17 +1909,17 @@ export const AdminDispatchModal: React.FC = () => {
                                 onClick={() => setConfirmDismissOrderId(selectedOrder.id)}
                                 disabled={isDeletingUnpaid}
                                 className="px-2.5 py-1 bg-[#121110] hover:bg-red-950 text-[#E8DFD1] border border-white/15 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
-                                title="Remove non-paying visitor"
+                                title="Remove this order from the awaiting list across all Founder Panels"
                               >
                                 <Trash2 className="w-3 h-3 text-red-300" />
-                                <span>Dismiss</span>
+                                <span>Remove</span>
                               </button>
                             )}
                           </div>
                         </div>
                         {confirmDismissOrderId === selectedOrder.id && (
                           <div className="p-2.5 rounded-lg bg-red-950/60 border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-red-100">
-                            <span>Permanently remove awaiting order <strong>#{selectedOrder.id}</strong>?</span>
+                            <span>Permanently remove awaiting order <strong>#{selectedOrder.id}</strong> across all Founder Panels?</span>
                             <div className="flex items-center gap-1.5 shrink-0">
                               <button
                                 type="button"
@@ -1941,7 +1943,7 @@ export const AdminDispatchModal: React.FC = () => {
                           </div>
                         )}
                         <div className="text-[11px] text-amber-200/85 leading-relaxed">
-                          Received <strong>₹{selectedOrder.total}</strong> on <strong>{cfgUpiId || USER_UPI_ID}</strong>? Only you can confirm this order — tap below once you receive the money.
+                          Received <strong>₹{selectedOrder.total}</strong> on <strong>{cfgUpiId || USER_UPI_ID}</strong>? This customer stays in your Awaiting List across every Founder Panel until you confirm payment or remove them.
                         </div>
 
                         <button

@@ -1042,6 +1042,7 @@ export const FastCheckoutModal: React.FC = () => {
                       type="button"
                       onClick={() => {
                         navigator.clipboard?.writeText(String(grandTotal)).catch(() => {});
+                        void markPaymentInitiated(usingBackupUpi ? 'UPI' : 'UPI_QR');
                         setCopiedAmount(true);
                         setTimeout(() => setCopiedAmount(false), 2500);
                       }}

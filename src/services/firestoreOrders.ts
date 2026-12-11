@@ -14,7 +14,7 @@ import {
   Unsubscribe,
 } from 'firebase/firestore';
 import { db, OperationType, handleFirestoreError } from '../firebase';
-import { CartItem, Order } from '../types';
+import { CartItem, Order, isFromAwaitingPersistEpoch } from '../types';
 
 function isSafeFirestoreId(val: unknown): val is string {
   return typeof val === 'string' && /^[a-zA-Z0-9_\-]{6,32}$/.test(val.trim());
@@ -302,7 +302,7 @@ export async function fsFetchAllOrdersOnce(): Promise<{
 }> {
   const path = 'orders';
   try {
-    const q = query(collection(db, 'orders'), limit(500));
+    const q = query(collection(db, 'orders'), limit(1000));
     const snapshot = await getDocs(q);
     const fsMap = new Map<string, Order>();
     const list: Order[] = [];
@@ -325,7 +325,7 @@ export function fsWatchAllOrders(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'orders';
-  const q = query(collection(db, 'orders'), limit(500));
+  const q = query(collection(db, 'orders'), limit(1000));
   return onSnapshot(
     q,
     snapshot => {
@@ -550,7 +550,7 @@ export async function fsMarkOrdersDeleted(orderIds: string[]): Promise<void> {
 export async function fsFetchDeletedOrderIds(): Promise<string[]> {
   const path = 'deletedOrders';
   try {
-    const q = query(collection(db, 'deletedOrders'), limit(500));
+    const q = query(collection(db, 'deletedOrders'), limit(1000));
     const snapshot = await getDocs(q);
     const ids: string[] = [];
     snapshot.forEach(docSnap => {
@@ -569,7 +569,7 @@ export function fsWatchDeletedOrders(
   onError?: (err: Error) => void
 ): Unsubscribe {
   const path = 'deletedOrders';
-  const q = query(collection(db, 'deletedOrders'), limit(500));
+  const q = query(collection(db, 'deletedOrders'), limit(1000));
   return onSnapshot(
     q,
     snapshot => {
@@ -713,6 +713,31 @@ export async function fsSyncPaidOrdersToCloud(
       }
     } catch (err) {
       console.warn(`Firestore sync-paid skipped for ${ord.id}:`, err);
+    }
+  }
+}
+
+export async function fsSyncAwaitingOrdersToCloud(
+  pendingOrdersToHeal: Order[],
+  firestoreMap: Map<string, Order>,
+  deletedIdsSet?: Set<string>
+): Promise<void> {
+  if (pendingOrdersToHeal.length === 0) return;
+  for (const ord of pendingOrdersToHeal) {
+    if (ord.paymentStatus !== 'PENDING') continue;
+    if (!isFromAwaitingPersistEpoch(ord)) continue;
+    if (deletedIdsSet?.has(ord.id)) continue;
+    if (firestoreMap.has(ord.id)) continue;
+    try {
+      const batch = writeBatch(db);
+      batch.set(doc(db, 'orders', ord.id), buildOrderCreateDoc({ ...ord, orderStatus: 'PENDING_CONFIRMATION' }));
+      batch.set(
+        doc(db, 'orderStatuses', ord.id),
+        buildPublicStatusCreateDoc({ ...ord, orderStatus: 'PENDING_CONFIRMATION' })
+      );
+      await batch.commit();
+    } catch (err) {
+      console.warn(`Firestore sync-awaiting skipped for ${ord.id}:`, err);
     }
   }
 }

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
-import { CartItem, AppliedCoupon, Order, OrderAnalytics, ProductSalesMetric } from '../types';
+import { CartItem, AppliedCoupon, Order, OrderAnalytics, ProductSalesMetric, isFromAwaitingPersistEpoch } from '../types';
 import { PRODUCTS, ADMIN_PHONE, USER_UPI_ID } from '../data/products';
 import { auth, googleProvider, isAuthorizedFounderUser } from '../firebase';
 import {
@@ -17,6 +17,7 @@ import {
   fsClearAllUnpaidOrders,
   fsCreateManualOrder,
   fsSyncPaidOrdersToCloud,
+  fsSyncAwaitingOrdersToCloud,
 } from '../services/firestoreOrders';
 
 async function safeParseJson(res: Response): Promise<Record<string, unknown> | null> {
@@ -384,30 +385,38 @@ function mergeAuthoritativeOrders(
     combined.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
   }
 
-  // Only PAID orders (plus very recent <2m client-only drafts not yet synced) may heal upward from localStorage;
-  // dismissed/deleted orders are NEVER resurrected from localStorage across logins or devices.
+  // Only PAID orders, awaiting orders from now onwards (>= epoch), and <2m legacy drafts merge upward from localStorage;
+  // explicitly deleted (purgedIds) orders and previously dismissed old unpaid visitors are never resurrected.
   const twoMinutesAgo = Date.now() - 120_000;
   for (const rawOrd of [...localOrders, ...verifiedForever]) {
     const ord = normalizeStoredOrder(rawOrd);
     if (!ord || purgedIds.has(ord.id)) continue;
-    const isFreshClientDraft =
+    const isProtectedNewAwaiting = ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord);
+    const isFreshLegacyDraft =
       ord.paymentStatus === 'PENDING' &&
+      !isFromAwaitingPersistEpoch(ord) &&
       !dismissedIds.has(ord.id) &&
       (new Date(ord.createdAt).getTime() || 0) > twoMinutesAgo;
-    if (ord.paymentStatus !== 'PAID' && !isFreshClientDraft) continue;
+    if (ord.paymentStatus !== 'PAID' && !isProtectedNewAwaiting && !isFreshLegacyDraft) continue;
     const prev = combined.get(ord.id);
     combined.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
   }
 
   const merged = Array.from(combined.values())
-    .filter(ord => !purgedIds.has(ord.id) && (ord.paymentStatus === 'PAID' || !dismissedIds.has(ord.id)))
+    .filter(
+      ord =>
+        !purgedIds.has(ord.id) &&
+        (ord.paymentStatus === 'PAID' ||
+          (ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord)) ||
+          !dismissedIds.has(ord.id))
+    )
     .sort((a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0));
 
   saveVerifiedOrdersForever(merged, purgedIds);
 
   const needsServerHeal = merged.filter(ord => {
     const srv = authMap.get(ord.id);
-    if (!srv) return ord.paymentStatus === 'PAID';
+    if (!srv) return ord.paymentStatus === 'PAID' || (ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord));
     if (ord.paymentStatus === 'PAID' && srv.paymentStatus !== 'PAID') return true;
     return ord.paymentStatus === 'PAID' && DELIVERY_RANK[ord.orderStatus] > DELIVERY_RANK[srv.orderStatus];
   });
@@ -569,7 +578,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         map.set(ord.id, prev ? pickPreferredOrder(prev, ord) : ord);
       }
       return Array.from(map.values())
-        .filter(ord => !purgedIds.has(ord.id) && (ord.paymentStatus === 'PAID' || !dismissedIds.has(ord.id)))
+        .filter(
+          ord =>
+            !purgedIds.has(ord.id) &&
+            (ord.paymentStatus === 'PAID' ||
+              (ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord)) ||
+              !dismissedIds.has(ord.id))
+        )
         .sort((a, b) => (new Date(b.createdAt).getTime() || 0) - (new Date(a.createdAt).getTime() || 0));
     } catch {
       // fallback
@@ -690,11 +705,22 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ordersRef.current = merged;
         setOrders(merged);
 
-        // Wait until deletedOrders tombstone snapshot has loaded before healing any local PAID orders back to Firestore
-        if (hasSyncedCloudTombstonesRef.current && needsServerHeal.length > 0) {
-          void fsSyncPaidOrdersToCloud(needsServerHeal, fsMap, purgedSet).catch(err => {
-            console.warn('Firestore PAID-order sync warning:', err);
-          });
+        // Wait until deletedOrders tombstone snapshot has loaded before healing any local PAID or new awaiting orders back to Firestore
+        if (hasSyncedCloudTombstonesRef.current) {
+          const paidToHeal = needsServerHeal.filter(o => o.paymentStatus === 'PAID');
+          if (paidToHeal.length > 0) {
+            void fsSyncPaidOrdersToCloud(paidToHeal, fsMap, purgedSet).catch(err => {
+              console.warn('Firestore PAID-order sync warning:', err);
+            });
+          }
+          const awaitingToHeal = merged.filter(
+            ord => ord.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(ord) && !purgedSet.has(ord.id) && !fsMap.has(ord.id)
+          );
+          if (awaitingToHeal.length > 0) {
+            void fsSyncAwaitingOrdersToCloud(awaitingToHeal, fsMap, purgedSet).catch(err => {
+              console.warn('Firestore awaiting-order sync warning:', err);
+            });
+          }
         }
       },
       err => {
@@ -1017,6 +1043,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
             if (needsFirestoreHeal.length > 0) {
               void fsSyncPaidOrdersToCloud(needsFirestoreHeal, firestoreMapRef.current, purgedSet).catch(() => {});
+            }
+            const awaitingToHeal = merged.filter(
+              ord =>
+                ord.paymentStatus === 'PENDING' &&
+                isFromAwaitingPersistEpoch(ord) &&
+                !purgedSet.has(ord.id) &&
+                !firestoreMapRef.current.has(ord.id)
+            );
+            if (awaitingToHeal.length > 0) {
+              void fsSyncAwaitingOrdersToCloud(awaitingToHeal, firestoreMapRef.current, purgedSet).catch(() => {});
             }
           }
 
@@ -1434,12 +1470,13 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const founderResetAllOrders = useCallback(
     async (founderAuth: FounderAuthHeaders): Promise<{ ok: boolean; message?: string }> => {
       try {
+        const shouldClearLegacyUnpaid = (o: Order) => o.paymentStatus !== 'PAID' && !isFromAwaitingPersistEpoch(o);
         if (isCloudSyncActiveRef.current) {
           const unpaidIds = Array.from(
             new Set([
-              ...ordersRef.current.filter(o => o.paymentStatus !== 'PAID').map(o => o.id),
+              ...ordersRef.current.filter(shouldClearLegacyUnpaid).map(o => o.id),
               ...Array.from(firestoreMapRef.current.values())
-                .filter(o => o.paymentStatus !== 'PAID')
+                .filter(shouldClearLegacyUnpaid)
                 .map(o => o.id),
             ])
           );
@@ -1462,11 +1499,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {
           // ignore offline error
         }
-        setOrders(prev => prev.filter(o => o.paymentStatus === 'PAID'));
+        setOrders(prev => prev.filter(o => o.paymentStatus === 'PAID' || (o.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(o))));
         setRecentAdminAlert(null);
         return {
           ok: true,
-          message: 'Unpaid orders cleared! Verified PAID orders preserved.',
+          message: 'Legacy unpaid entries cleared! Paid orders and current awaiting orders preserved.',
         };
       } catch (err) {
         console.error('Founder reset orders error:', err);
@@ -1543,57 +1580,88 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const founderDeleteUnpaidOrder = useCallback(
     async (orderId: string, founderAuth: FounderAuthHeaders): Promise<{ ok: boolean; message?: string }> => {
+      lastFounderCredsRef.current = founderAuth;
       const target = ordersRef.current.find(o => o.id === orderId) || firestoreMapRef.current.get(orderId);
       if (target?.paymentStatus === 'PAID') {
         return { ok: false, message: 'Safety block: Cannot delete a verified PAID customer order from unpaid list.' };
       }
-      addDismissedIds([orderId]);
 
-      if (isCloudSyncActiveRef.current && firestoreMapRef.current.has(orderId)) {
+      localDeletedIdsRef.current.add(orderId);
+      cloudDeletedIdsRef.current.add(orderId);
+      appendPurgedOrderId(orderId);
+      addDismissedIds([orderId]);
+      firestoreMapRef.current.delete(orderId);
+
+      const nextOrders = ordersRef.current.filter(o => o.id !== orderId || o.paymentStatus === 'PAID');
+      ordersRef.current = nextOrders;
+      setOrders(nextOrders);
+
+      if (isCloudSyncActiveRef.current) {
         try {
           await fsDeleteUnpaidOrder(orderId);
         } catch (err) {
           console.error('Firestore delete unpaid order error:', err);
+          localDeletedIdsRef.current.delete(orderId);
           return { ok: false, message: 'Could not remove awaiting order from Cloud Sync.' };
         }
       }
 
       try {
-        await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
+        const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: 'DELETE',
           headers: {
             'x-founder-email': founderAuth.email,
             'x-founder-code': founderAuth.code,
           },
         });
+        const data = await safeParseJson(res);
+        if (data && Array.isArray(data.purgedIds)) {
+          const mergedPurged = new Set([
+            ...readPurgedIds(),
+            ...localDeletedIdsRef.current,
+            ...cloudDeletedIdsRef.current,
+            ...(data.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string'),
+          ]);
+          addPurgedIdsAndCleanStorage(Array.from(mergedPurged));
+        }
       } catch (err) {
         console.warn('Delete unpaid order notice:', err);
+      } finally {
+        localDeletedIdsRef.current.delete(orderId);
       }
 
-      setOrders(prev => prev.filter(o => o.id !== orderId || o.paymentStatus === 'PAID'));
-      return { ok: true, message: `Permanently removed awaiting entry #${orderId}.` };
+      return { ok: true, message: `Permanently removed awaiting entry #${orderId} across all Founder Panels.` };
     },
     []
   );
 
   const founderClearUnpaidOrders = useCallback(
     async (founderAuth: FounderAuthHeaders): Promise<{ ok: boolean; message?: string }> => {
+      // Only legacy unpaid entries (created before the awaiting persistence epoch) are cleared in bulk.
+      // New awaiting orders from now onwards stay in the Awaiting List until individually removed by the founder.
+      const isLegacyUnpaid = (o: Order) => o.paymentStatus !== 'PAID' && !isFromAwaitingPersistEpoch(o);
       const unpaidIds = Array.from(
         new Set([
-          ...ordersRef.current.filter(o => o.paymentStatus !== 'PAID').map(o => o.id),
+          ...ordersRef.current.filter(isLegacyUnpaid).map(o => o.id),
           ...Array.from(firestoreMapRef.current.values())
-            .filter(o => o.paymentStatus !== 'PAID')
+            .filter(isLegacyUnpaid)
             .map(o => o.id),
         ])
       );
+      if (unpaidIds.length === 0) {
+        return {
+          ok: true,
+          message: 'No legacy visitors to clear. Active awaiting orders stay until you remove them individually.',
+        };
+      }
       addDismissedIds(unpaidIds);
 
-      if (isCloudSyncActiveRef.current && unpaidIds.length > 0) {
+      if (isCloudSyncActiveRef.current) {
         try {
           await fsClearAllUnpaidOrders(unpaidIds);
         } catch (err) {
           console.error('Firestore clear unpaid orders error:', err);
-          return { ok: false, message: 'Could not clear awaiting list from Cloud Sync.' };
+          return { ok: false, message: 'Could not clear legacy unpaid entries from Cloud Sync.' };
         }
       }
 
@@ -1609,8 +1677,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         console.warn('Clear unpaid orders notice:', err);
       }
 
-      setOrders(prev => prev.filter(o => o.paymentStatus === 'PAID'));
-      return { ok: true, message: 'Permanently cleared awaiting list across all devices. Paid customers preserved.' };
+      setOrders(prev => prev.filter(o => o.paymentStatus === 'PAID' || (o.paymentStatus === 'PENDING' && isFromAwaitingPersistEpoch(o))));
+      return {
+        ok: true,
+        message: 'Cleared legacy visitor entries. Paid & new awaiting orders preserved across all panels.',
+      };
     },
     []
   );
@@ -1649,14 +1720,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lastFounderCredsRef.current = founderAuth;
         }
 
-        // Clear only dismissed (non-paying awaiting) filters so awaiting orders in Firestore can be retrieved,
-        // while keeping explicitly deleted/purged order IDs excluded from Total Sales & Revenue across all panels.
-        try {
-          localStorage.setItem(STORAGE_KEY_DISMISSED_IDS, JSON.stringify([]));
-        } catch {
-          // ignore
-        }
-
         const [{ orders: fsOrders, firestoreMap }, fsDeletedIds] = await Promise.all([
           fsFetchAllOrdersOnce(),
           fsFetchDeletedOrderIds().catch(() => [] as string[]),
@@ -1691,6 +1754,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (needsFirestoreHeal.length > 0) {
           void fsSyncPaidOrdersToCloud(needsFirestoreHeal, firestoreMap, purgedSet).catch(() => {});
         }
+        const awaitingToHeal = merged.filter(
+          ord =>
+            ord.paymentStatus === 'PENDING' &&
+            isFromAwaitingPersistEpoch(ord) &&
+            !purgedSet.has(ord.id) &&
+            !firestoreMap.has(ord.id)
+        );
+        if (awaitingToHeal.length > 0) {
+          void fsSyncAwaitingOrdersToCloud(awaitingToHeal, firestoreMap, purgedSet).catch(() => {});
+        }
 
         if (founderAuth && (merged.length > 0 || purgedSet.size > 0)) {
           try {
@@ -1704,7 +1777,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
               body: JSON.stringify({
                 orders: merged,
                 purgedIds: Array.from(purgedSet),
-                forceRestoreAll: true,
               }),
             });
             const syncData = await safeParseJson(syncRes);
