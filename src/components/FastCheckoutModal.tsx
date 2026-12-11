@@ -401,14 +401,19 @@ export const FastCheckoutModal: React.FC = () => {
       }
 
       if (!fsCreatedOrderIdsRef.current.has(createdOrder.id)) {
-        fsCreatedOrderIdsRef.current.add(createdOrder.id);
         const orderToCreate = createdOrder;
-        await Promise.race([
-          fsCreatePendingOrder(orderToCreate).catch(err => {
+        const fsCreatePromise = fsCreatePendingOrder(orderToCreate)
+          .then(() => {
+            fsCreatedOrderIdsRef.current.add(orderToCreate.id);
+          })
+          .catch(err => {
             fsCreatedOrderIdsRef.current.delete(orderToCreate.id);
             console.warn('Firestore pending order create notice:', err);
-          }),
-          new Promise<void>(resolve => setTimeout(resolve, 2500))
+          });
+
+        await Promise.race([
+          fsCreatePromise,
+          new Promise<void>(resolve => setTimeout(resolve, 3500))
         ]);
       }
 
@@ -432,6 +437,16 @@ export const FastCheckoutModal: React.FC = () => {
     };
     setPendingOrder(updatedOrder);
     upsertOrder(updatedOrder);
+
+    if (!fsCreatedOrderIdsRef.current.has(updatedOrder.id)) {
+      fsCreatePendingOrder(updatedOrder)
+        .then(() => {
+          fsCreatedOrderIdsRef.current.add(updatedOrder.id);
+        })
+        .catch(err => {
+          console.warn('Firestore retry pending order notice:', err);
+        });
+    }
 
     try {
       await fetch(`/api/orders/${encodeURIComponent(pendingOrder.id)}/payment-initiated`, {

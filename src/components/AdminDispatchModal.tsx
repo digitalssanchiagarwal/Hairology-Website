@@ -146,6 +146,7 @@ export const AdminDispatchModal: React.FC = () => {
   const [isDeletingUnpaid, setIsDeletingUnpaid] = useState(false);
   const [isDeletingOrder, setIsDeletingOrder] = useState(false);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
+  const [confirmDismissOrderId, setConfirmDismissOrderId] = useState<string | null>(null);
   const [isClearingUnpaid, setIsClearingUnpaid] = useState(false);
   const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
   const [firebaseStatusMsg, setFirebaseStatusMsg] = useState<string | null>(null);
@@ -196,6 +197,7 @@ export const AdminDispatchModal: React.FC = () => {
       markWhatsappPromptDone(justVerifiedOrderId);
     }
     setConfirmDeleteOrderId(null);
+    setConfirmDismissOrderId(null);
     setSelectedOrderId(orderId);
   };
 
@@ -295,6 +297,8 @@ export const AdminDispatchModal: React.FC = () => {
       setStatusFilter('PAID');
       setActiveTab('orders');
       setSelectedOrderId(null);
+      setConfirmDeleteOrderId(null);
+      setConfirmDismissOrderId(null);
     };
     resetGate();
     window.addEventListener('open-admin-portal', resetGate);
@@ -496,7 +500,7 @@ export const AdminDispatchModal: React.FC = () => {
   const handleRefreshLiveOrders = async () => {
     if (!savedCreds) return;
     setIsLoadingOrders(true);
-    const res = await fetchFounderOrders(savedCreds.email, savedCreds.code);
+    const res = await fetchFounderOrders(savedCreds.email, savedCreds.code, true);
     setIsLoadingOrders(false);
     if (res.ok) {
       setApiLoadError(null);
@@ -535,34 +539,33 @@ export const AdminDispatchModal: React.FC = () => {
 
   const visibleOrders = orders;
 
-  const awaitingPaymentCount = visibleOrders.filter(
+  const awaitingOrders = visibleOrders.filter(
     ord => ord.paymentStatus !== 'PAID' && ord.paymentStatus !== 'FAILED' && ord.orderStatus !== 'PAYMENT_FAILED'
-  ).length;
+  );
+  const awaitingPaymentCount = awaitingOrders.length;
+  const trimmedSearch = orderSearchQuery.trim();
 
   const filteredOrders = visibleOrders.filter(ord => {
-    const matchesFilter = (() => {
-      if (statusFilter === 'ALL') return true;
-      if (statusFilter === 'PAID') return ord.paymentStatus === 'PAID';
-      if (statusFilter === 'FAILED') return ord.paymentStatus === 'FAILED' || ord.orderStatus === 'PAYMENT_FAILED';
-      if (statusFilter === 'PENDING') {
-        return ord.paymentStatus !== 'PAID' && ord.paymentStatus !== 'FAILED' && ord.orderStatus !== 'PAYMENT_FAILED';
-      }
-      return ord.orderStatus === statusFilter;
-    })();
+    if (trimmedSearch) {
+      const q = trimmedSearch.toLowerCase();
+      return (
+        ord.id.toLowerCase().includes(q) ||
+        ord.deliveryAddress.recipientName.toLowerCase().includes(q) ||
+        ord.customerPhone.toLowerCase().includes(q) ||
+        ord.deliveryAddress.city.toLowerCase().includes(q) ||
+        ord.deliveryAddress.pincode.includes(q) ||
+        (ord.gatewayTransactionId || '').toLowerCase().includes(q) ||
+        ord.items.some(it => it.productName.toLowerCase().includes(q))
+      );
+    }
 
-    if (!matchesFilter) return false;
-    if (!orderSearchQuery.trim()) return true;
-
-    const q = orderSearchQuery.toLowerCase();
-    return (
-      ord.id.toLowerCase().includes(q) ||
-      ord.deliveryAddress.recipientName.toLowerCase().includes(q) ||
-      ord.customerPhone.toLowerCase().includes(q) ||
-      ord.deliveryAddress.city.toLowerCase().includes(q) ||
-      ord.deliveryAddress.pincode.includes(q) ||
-      (ord.gatewayTransactionId || '').toLowerCase().includes(q) ||
-      ord.items.some(it => it.productName.toLowerCase().includes(q))
-    );
+    if (statusFilter === 'ALL') return true;
+    if (statusFilter === 'PAID') return ord.paymentStatus === 'PAID';
+    if (statusFilter === 'FAILED') return ord.paymentStatus === 'FAILED' || ord.orderStatus === 'PAYMENT_FAILED';
+    if (statusFilter === 'PENDING') {
+      return ord.paymentStatus !== 'PAID' && ord.paymentStatus !== 'FAILED' && ord.orderStatus !== 'PAYMENT_FAILED';
+    }
+    return ord.orderStatus === statusFilter;
   });
 
   const selectedOrder =
@@ -1453,6 +1456,38 @@ export const AdminDispatchModal: React.FC = () => {
               </div>
             )}
 
+            {/* AWAITING CONFIRMATION ALERT BANNER (PREVENTS NEW CUSTOMER ORDERS FROM HIDING BEHIND PAID TAB) */}
+            {awaitingPaymentCount > 0 && statusFilter === 'PAID' && !trimmedSearch && (
+              <div className="p-3.5 bg-amber-950/45 rounded-2xl border border-amber-500/45 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <Clock className="w-4 h-4 text-amber-300 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-bold text-amber-200">
+                      {awaitingPaymentCount} {awaitingPaymentCount === 1 ? 'Customer Order' : 'Customer Orders'} Awaiting Payment Confirmation
+                    </div>
+                    <div className="text-[11px] text-amber-200/80 mt-0.5 leading-relaxed">
+                      Recent:{' '}
+                      {awaitingOrders
+                        .slice(0, 3)
+                        .map(o => `${o.deliveryAddress.recipientName} (₹${o.total})`)
+                        .join(', ')}
+                      {awaitingOrders.length > 3 ? ` +${awaitingOrders.length - 3} more` : ''}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('PENDING');
+                    if (awaitingOrders[0]) setSelectedOrderId(awaitingOrders[0].id);
+                  }}
+                  className="px-3.5 py-2 bg-amber-400 hover:bg-amber-300 text-[#121110] font-bold rounded-xl text-[11px] transition-colors cursor-pointer shrink-0"
+                >
+                  Review &amp; Confirm ({awaitingPaymentCount}) →
+                </button>
+              </div>
+            )}
+
             {/* 5 PAID-ONLY EXECUTIVE KPI SUMMARY CARDS */}
             <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
               {/* 1. Total Sales */}
@@ -1596,32 +1631,89 @@ export const AdminDispatchModal: React.FC = () => {
                   type="text"
                   value={orderSearchQuery}
                   onChange={e => setOrderSearchQuery(e.target.value)}
-                  placeholder="Search paid customer name, phone no, product..."
+                  placeholder="Search any customer (Paid or Awaiting), phone, order ID..."
                   className="w-full text-xs px-3.5 py-2.5 bg-[#121110] border border-white/15 rounded-xl text-white placeholder-[#8A7463] outline-none focus:border-[#C5A880]"
                 />
+                {trimmedSearch && (
+                  <div className="flex items-center justify-between text-[10px] text-[#C5A880] px-1">
+                    <span>Searching across all Paid, Awaiting &amp; Failed orders</span>
+                    <button
+                      type="button"
+                      onClick={() => setOrderSearchQuery('')}
+                      className="underline hover:text-white cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
 
                 {filteredOrders.length === 0 ? (
                   <div className="p-6 text-center bg-[#23201D] rounded-2xl border border-white/10 text-xs text-[#8A7463] space-y-3">
                     <div className="font-semibold text-white">
-                      {statusFilter === 'PAID'
-                        ? 'No Confirmed Paid Customers Yet'
-                        : 'No orders match this view'}
+                      {trimmedSearch
+                        ? `No order found matching "${trimmedSearch}"`
+                        : statusFilter === 'PAID'
+                          ? 'No Confirmed Paid Customers Yet'
+                          : 'No orders match this view'}
                     </div>
                     <div className="leading-relaxed">
-                      {statusFilter === 'PAID'
-                        ? 'Only customers whose payment is confirmed appear here — website visitors who did not complete payment are hidden.'
-                        : orders.length === 0
-                          ? 'Confirmed UPI payments will appear here with customer names, phone numbers, and delivery addresses.'
-                          : 'Try clearing your search or switching the filter tab above.'}
+                      {trimmedSearch
+                        ? isFirebaseConnected
+                          ? 'No synced order matched your search. Re-fetch from Firebase to check for new customer checkouts, or add the order manually if they paid directly.'
+                          : 'Orders placed by customers on the live site are stored in Firebase Cloud Sync. Connect Firebase above to retrieve all Paid & Awaiting orders.'
+                        : statusFilter === 'PAID'
+                          ? 'Only customers whose payment is confirmed appear here — website visitors awaiting payment appear under Awaiting Confirmation.'
+                          : orders.length === 0
+                            ? 'Confirmed UPI payments will appear here with customer names, phone numbers, and delivery addresses.'
+                            : 'Try clearing your search or switching the filter tab above.'}
                     </div>
-                    {statusFilter === 'PAID' && awaitingPaymentCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setStatusFilter('PENDING')}
-                        className="mt-1 px-3.5 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded-xl text-[11px] font-bold cursor-pointer transition-colors"
-                      >
-                        Review Awaiting Confirmation ({awaitingPaymentCount}) →
-                      </button>
+                    {trimmedSearch ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleConnectAndRetrieveFirebase}
+                          disabled={isConnectingFirebase}
+                          className="px-3.5 py-2 bg-[#C5A880] hover:bg-[#d4b993] text-[#121110] rounded-xl text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1.5 disabled:opacity-60"
+                        >
+                          <Cloud className="w-3.5 h-3.5" />
+                          <span>
+                            {isConnectingFirebase
+                              ? 'Syncing Firebase...'
+                              : isFirebaseConnected
+                                ? 'Re-fetch from Firebase'
+                                : 'Connect Firebase & Retrieve'}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const looksLikeName = /[a-zA-Z]/.test(trimmedSearch) && !trimmedSearch.toUpperCase().startsWith('HR-');
+                            if (looksLikeName) {
+                              const formattedName = trimmedSearch.replace(/\b\w/g, c => c.toUpperCase());
+                              setManualName(formattedName);
+                            } else if (/^\d{10}$/.test(trimmedSearch.replace(/\D/g, ''))) {
+                              setManualPhone(trimmedSearch.replace(/\D/g, '').slice(-10));
+                            }
+                            setManualFormError(null);
+                            setShowAddOrderForm(true);
+                          }}
+                          className="px-3.5 py-2 bg-[#121110] hover:bg-[#2A2622] text-[#C5A880] border border-[#C5A880]/40 rounded-xl text-[11px] font-bold cursor-pointer transition-colors flex items-center gap-1"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Add Order</span>
+                        </button>
+                      </div>
+                    ) : (
+                      statusFilter === 'PAID' &&
+                      awaitingPaymentCount > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setStatusFilter('PENDING')}
+                          className="mt-1 px-3.5 py-2 bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 rounded-xl text-[11px] font-bold cursor-pointer transition-colors"
+                        >
+                          Review Awaiting Confirmation ({awaitingPaymentCount}) →
+                        </button>
+                      )
                     )}
                   </div>
                 ) : (
@@ -1809,18 +1901,45 @@ export const AdminDispatchModal: React.FC = () => {
                             >
                               {isMarkingFailed ? 'Updating...' : 'Mark Failed'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteUnpaidOrder(selectedOrder.id)}
-                              disabled={isDeletingUnpaid}
-                              className="px-2.5 py-1 bg-[#121110] hover:bg-red-950 text-[#E8DFD1] border border-white/15 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
-                              title="Remove non-paying visitor"
-                            >
-                              <Trash2 className="w-3 h-3 text-red-300" />
-                              <span>{isDeletingUnpaid ? '...' : 'Dismiss'}</span>
-                            </button>
+                            {confirmDismissOrderId !== selectedOrder.id && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDismissOrderId(selectedOrder.id)}
+                                disabled={isDeletingUnpaid}
+                                className="px-2.5 py-1 bg-[#121110] hover:bg-red-950 text-[#E8DFD1] border border-white/15 rounded-lg text-[10px] font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                                title="Remove non-paying visitor"
+                              >
+                                <Trash2 className="w-3 h-3 text-red-300" />
+                                <span>Dismiss</span>
+                              </button>
+                            )}
                           </div>
                         </div>
+                        {confirmDismissOrderId === selectedOrder.id && (
+                          <div className="p-2.5 rounded-lg bg-red-950/60 border border-red-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-red-100">
+                            <span>Permanently remove awaiting order <strong>#{selectedOrder.id}</strong>?</span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDismissOrderId(null)}
+                                className="px-2.5 py-1 bg-[#121110] text-[#E8DFD1] border border-white/15 rounded-md text-[10px] font-bold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDismissOrderId(null);
+                                  void handleDeleteUnpaidOrder(selectedOrder.id);
+                                }}
+                                disabled={isDeletingUnpaid}
+                                className="px-2.5 py-1 bg-red-600 hover:bg-red-500 text-white rounded-md text-[10px] font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {isDeletingUnpaid ? 'Removing...' : 'Yes, Remove'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         <div className="text-[11px] text-amber-200/85 leading-relaxed">
                           Received <strong>₹{selectedOrder.total}</strong> on <strong>{cfgUpiId || USER_UPI_ID}</strong>? Only you can confirm this order — tap below once you receive the money.
                         </div>

@@ -100,7 +100,7 @@ interface CartContextType {
   analytics: OrderAnalytics;
   upsertOrder: (order: Order) => void;
   setOrdersAndAnalytics: (orders: Order[], analytics: OrderAnalytics | null) => void;
-  fetchFounderOrders: (email: string, code: string) => Promise<{ ok: boolean; error?: string }>;
+  fetchFounderOrders: (email: string, code: string, forceFirestoreRefresh?: boolean) => Promise<{ ok: boolean; error?: string }>;
   updateOrderStatus: (
     orderId: string,
     status: Order['orderStatus'],
@@ -928,7 +928,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOrders(nextOrders);
   }, []);
 
-  const fetchFounderOrders = useCallback(async (email: string, code: string): Promise<{ ok: boolean; error?: string }> => {
+  const fetchFounderOrders = useCallback(async (email: string, code: string, forceFirestoreRefresh = false): Promise<{ ok: boolean; error?: string }> => {
     lastFounderCredsRef.current = { email, code };
     try {
       const res = await fetch('/api/orders', {
@@ -988,7 +988,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const serverOrders = rawServerOrders.filter(o => !purgedSet.has(o.id));
 
         if (isCloudSyncActiveRef.current) {
-          if (firestoreMapRef.current.size === 0) {
+          if (forceFirestoreRefresh || firestoreMapRef.current.size === 0) {
             const fetched = await fsFetchAllOrdersOnce().catch(() => null);
             if (fetched) {
               firestoreMapRef.current = fetched.firestoreMap;
@@ -1741,7 +1741,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? 'Pop-up was blocked by browser. Please allow pop-ups for this site and tap Connect Firebase again.'
           : rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')
             ? 'Google Sign-In window was closed before completing login. Please try again.'
-            : 'Unable to retrieve orders from Firebase right now. Please try again.';
+            : rawMsg.includes('unauthorized-domain')
+              ? 'This preview domain is not yet in Firebase Authorized Domains. Use the live shared app URL or add this host in Firebase Authentication settings.'
+              : `Unable to retrieve orders from Firebase right now (${rawMsg}). Please try again.`;
         return {
           ok: false,
           totalCount: 0,
