@@ -42,7 +42,6 @@ function buildFounderHeaders(authHeaders: FounderAuthHeaders, includeJson = fals
   if (authHeaders.email) headers['x-founder-email'] = authHeaders.email;
   if (authHeaders.token) {
     headers['x-founder-token'] = authHeaders.token;
-    headers['Authorization'] = `Bearer ${authHeaders.token}`;
   }
   return headers;
 }

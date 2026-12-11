@@ -66,6 +66,32 @@ function getSessionSigningKey(): string {
       .update(`hairology:derived-session:v2:${serverSecretMaterial}`)
       .digest('hex');
   }
+  // Serverless multi-instance consistency (Vercel / Cloud Run when no custom secrets are configured yet):
+  // derive deterministically from platform-injected deployment env vars + active password hash so
+  // Container B verifies tokens signed by Container A without ever kicking the founder out.
+  const platformMaterial = [
+    process.env.VERCEL_PROJECT_ID?.trim(),
+    process.env.VERCEL_ORG_ID?.trim(),
+    process.env.VERCEL_DEPLOYMENT_ID?.trim(),
+    process.env.VERCEL_URL?.trim(),
+    process.env.AWS_LAMBDA_FUNCTION_NAME?.trim(),
+    process.env.K_SERVICE?.trim(),
+    process.env.K_REVISION?.trim(),
+    process.env.GOOGLE_CLOUD_PROJECT?.trim(),
+  ]
+    .filter((v): v is string => Boolean(v && v.length >= 3))
+    .join('|');
+  if (platformMaterial) {
+    const cfg = readFounderConfig();
+    const verifierMaterial =
+      typeof cfg.accessCodeHash === 'string' && cfg.accessCodeHash.includes(':')
+        ? cfg.accessCodeHash
+        : FALLBACK_FOUNDER_CODE_HASH;
+    return crypto
+      .createHash('sha256')
+      .update(`hairology:platform-session:v2:${platformMaterial}:${verifierMaterial}`)
+      .digest('hex');
+  }
   return RUNTIME_FALLBACK_SESSION_KEY;
 }
 const CONNECTED_UPI_ID = 'guddan1102@okhdfcbank';
@@ -1124,12 +1150,19 @@ export function attachApiRoutes(app: express.Express): void {
 
       clearAttempts(rateKey, 'login');
       clearAttempts(getClientAttemptKey(req, 'verify-email'), 'verify-email');
+      const orders = readOrders().sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
       res.json({
         authenticated: true,
         email: verifiedOwner.email,
         token: signFounderToken(verifiedOwner.email, authState.tokenVersion),
         envConfigured: authState.envConfigured,
         cardPaymentLink: getCardPaymentLink(),
+        orders,
+        analytics: computeOrderAnalytics(orders),
+        dismissedIds: readDismissedIds(),
+        purgedIds: readPurgedOrderIds(),
       });
     } catch (err) {
       console.error('Founder login error:', err);

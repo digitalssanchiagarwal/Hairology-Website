@@ -106,6 +106,7 @@ export const AdminDispatchModal: React.FC = () => {
     closeAdmin,
     orders,
     analytics,
+    setOrdersAndAnalytics,
     fetchFounderOrders,
     updateOrderStatus,
     founderVerifyUpiPayment,
@@ -213,12 +214,21 @@ export const AdminDispatchModal: React.FC = () => {
     setSelectedOrderId(orderId);
   };
 
-  // Fetch live server orders whenever authenticated panel opens, on tab focus, and auto-refresh every 2 seconds
+  const consecutiveUnauthorizedRef = useRef<number>(0);
+
+  // Fetch live server orders whenever authenticated panel opens, on tab focus, and auto-refresh every 10 seconds
   useEffect(() => {
     if (!isAdminOpen || !isAuthenticated || !savedCreds) return;
+    consecutiveUnauthorizedRef.current = 0;
 
     const handleSyncResult = (res: { ok: boolean; error?: string; unauthorized?: boolean }) => {
       if (res.unauthorized) {
+        consecutiveUnauthorizedRef.current += 1;
+        // Require 2 consecutive genuine server 401/403 responses so a single proxy/cold-start hiccup never kicks the founder out
+        if (consecutiveUnauthorizedRef.current < 2) {
+          setApiLoadError('Re-verifying secure session...');
+          return;
+        }
         setSavedCreds(null);
         setIsAuthenticated(false);
         setCodeInput('');
@@ -231,6 +241,9 @@ export const AdminDispatchModal: React.FC = () => {
           setEmailError(res.error || 'Session expired. Please sign in again.');
         }
         return;
+      }
+      if (res.ok) {
+        consecutiveUnauthorizedRef.current = 0;
       }
       setApiLoadError(res.ok ? null : res.error || 'Could not load orders.');
     };
@@ -246,7 +259,7 @@ export const AdminDispatchModal: React.FC = () => {
       void fetchFounderOrders(savedCreds).then(handleSyncResult);
     };
 
-    const interval = setInterval(syncNow, 2000);
+    const interval = setInterval(syncNow, 10000);
     const handleVisibility = () => {
       if (!document.hidden) syncNow();
     };
@@ -470,6 +483,9 @@ export const AdminDispatchModal: React.FC = () => {
       }
       if (res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
         const creds = { email: data.email, token: data.token };
+        if (Array.isArray(data.orders) && data.orders.length > 0 && orders.length === 0) {
+          setOrdersAndAnalytics(data.orders as Order[], null);
+        }
         setSavedCreds(creds);
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
@@ -502,7 +518,6 @@ export const AdminDispatchModal: React.FC = () => {
         method: 'POST',
         headers: {
           'x-founder-token': savedCreds.token,
-          Authorization: `Bearer ${savedCreds.token}`,
           'x-founder-email': savedCreds.email,
         },
       }).catch(() => {});
@@ -567,7 +582,6 @@ export const AdminDispatchModal: React.FC = () => {
         headers: {
           'Content-Type': 'application/json',
           'x-founder-token': savedCreds.token,
-          'Authorization': `Bearer ${savedCreds.token}`,
           'x-founder-email': savedCreds.email,
         },
         body: JSON.stringify({ newCode: trimmed })
@@ -791,7 +805,6 @@ export const AdminDispatchModal: React.FC = () => {
           headers: {
             'Content-Type': 'application/json',
             'x-founder-token': savedCreds.token,
-            'Authorization': `Bearer ${savedCreds.token}`,
             'x-founder-email': savedCreds.email,
           },
           body: JSON.stringify({
