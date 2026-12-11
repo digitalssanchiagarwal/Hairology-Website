@@ -10,8 +10,7 @@ export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 const AUTHORIZED_FOUNDER_DIGESTS = new Set([
-  '76f84ac3:76f30a17',
-  'e9d80e70:ec8f18d3',
+  '5e378756:3f412c6a',
 ]);
 
 function computeFounderDigest(email: string): string {

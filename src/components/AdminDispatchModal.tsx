@@ -33,11 +33,10 @@ import {
   Cloud,
   CloudOff
 } from 'lucide-react';
-import { signInWithPopup } from 'firebase/auth';
 import { useCart } from '../context/CartContext';
 import { ADMIN_PHONE, PRODUCTS, USER_UPI_ID } from '../data/products';
 import { Order, isFromAwaitingPersistEpoch } from '../types';
-import { auth, googleProvider, isAuthorizedFounderUser } from '../firebase';
+import { auth, isAuthorizedFounderUser } from '../firebase';
 import { fsGetPaymentConfig, fsSavePaymentConfig } from '../services/firestoreOrders';
 
 const WHATSAPP_SENT_STORAGE_KEY = 'hairology_whatsapp_prompt_done_v1';
@@ -133,8 +132,8 @@ export const AdminDispatchModal: React.FC = () => {
   isAdminOpenRef.current = isAdminOpen;
   authStepRef.current = authStep;
   const [envCodeConfigured, setEnvCodeConfigured] = useState<boolean>(false);
+  const [emailInput, setEmailInput] = useState('');
   const [verifiedEmail, setVerifiedEmail] = useState('');
-  const [pendingGoogleToken, setPendingGoogleToken] = useState<string | null>(null);
   const [emailError, setEmailError] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
   const [setupCodeInput, setSetupCodeInput] = useState('');
@@ -223,8 +222,8 @@ export const AdminDispatchModal: React.FC = () => {
         setSavedCreds(null);
         setIsAuthenticated(false);
         setCodeInput('');
-        if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
-          setVerifiedEmail(auth.currentUser.email || savedCreds.email);
+        if (savedCreds.email) {
+          setVerifiedEmail(savedCreds.email);
           setAuthStep('code');
           setCodeError(res.error || 'Session expired — please re-enter your private code.');
         } else {
@@ -312,8 +311,8 @@ export const AdminDispatchModal: React.FC = () => {
       setIsAuthenticated(false);
       setAuthStep('email');
       setEnvCodeConfigured(false);
+      setEmailInput('');
       setVerifiedEmail('');
-      setPendingGoogleToken(null);
       setCodeInput('');
       setSetupCodeInput('');
       setConfirmSetupCodeInput('');
@@ -341,66 +340,42 @@ export const AdminDispatchModal: React.FC = () => {
     setTimeout(() => setWhatsappToast(null), ms);
   };
 
-  const handleGoogleVerify = async () => {
+  const handleVerifyEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setEmailError('Please type your authorized founder email address.');
+      return;
+    }
     setEmailError(null);
     setCodeError(null);
     setIsAuthenticating(true);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (!isAuthorizedFounderUser(cred.user)) {
-        await disconnectFirebase();
-        setEmailError('Access denied. Please sign in with an authorized founder Gmail account.');
-        return;
-      }
-
-      const idToken = await cred.user.getIdToken(true);
       const res = await fetch('/api/founder/verify-email', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firebaseIdToken: idToken }),
+        body: JSON.stringify({ email: cleanEmail }),
       });
       const data = await tryParseJson(res);
       if (data !== null && res.ok && data.valid && typeof data.email === 'string') {
         setVerifiedEmail(data.email);
-        setPendingGoogleToken(idToken);
         setCodeInput('');
         setSetupCodeInput('');
         setConfirmSetupCodeInput('');
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setAuthStep(data.setupRequired ? 'setup' : 'code');
       } else {
-        await disconnectFirebase();
         setEmailError(
           typeof data?.error === 'string'
             ? data.error
-            : 'Access denied. Google account is not authorized for this panel.'
+            : 'Access denied. Please enter the authorized founder email address.'
         );
       }
-    } catch (err) {
-      const rawMsg = err instanceof Error ? err.message : '';
-      if (rawMsg.includes('popup-blocked')) {
-        setEmailError('Pop-up blocked by browser. Please allow pop-ups and tap Verify with Google again.');
-      } else if (rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')) {
-        setEmailError('Google Sign-In was closed before completing verification. Please try again.');
-      } else if (rawMsg.includes('unauthorized-domain')) {
-        setEmailError('This domain is not authorized for Google Sign-In. Add this domain in Firebase Authentication settings.');
-      } else {
-        setEmailError('Unable to complete Google verification. Please check your connection and try again.');
-      }
+    } catch {
+      setEmailError('Unable to reach verification server. Please check your connection and try again.');
     } finally {
       setIsAuthenticating(false);
     }
-  };
-
-  const getFreshGoogleToken = async (): Promise<string | null> => {
-    if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
-      try {
-        return await auth.currentUser.getIdToken(true);
-      } catch {
-        // fall back to pending token
-      }
-    }
-    return pendingGoogleToken;
   };
 
   const handleSetupFirstCode = async (e: React.FormEvent) => {
@@ -420,26 +395,23 @@ export const AdminDispatchModal: React.FC = () => {
       setCodeError('Both security code fields must match exactly.');
       return;
     }
+    if (!verifiedEmail) {
+      setAuthStep('email');
+      setEmailError('Please enter your authorized founder email first.');
+      return;
+    }
 
     setIsAuthenticating(true);
     try {
-      const idToken = await getFreshGoogleToken();
-      if (!idToken) {
-        setAuthStep('email');
-        setEmailError('Google verification expired. Please sign in with Google again.');
-        return;
-      }
-
       const res = await fetch('/api/founder/setup-code', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firebaseIdToken: idToken, newCode: cleanNew }),
+        body: JSON.stringify({ email: verifiedEmail, newCode: cleanNew }),
       });
       const data = await tryParseJson(res);
       if (data !== null && res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
         const creds = { email: data.email, token: data.token };
         setSavedCreds(creds);
-        setPendingGoogleToken(null);
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
         setCodeError(null);
@@ -467,25 +439,22 @@ export const AdminDispatchModal: React.FC = () => {
       setCodeError('Please type your private security code manually.');
       return;
     }
+    if (!verifiedEmail) {
+      setAuthStep('email');
+      setEmailError('Please enter your authorized founder email first.');
+      return;
+    }
     setIsAuthenticating(true);
     try {
-      const idToken = await getFreshGoogleToken();
-      if (!idToken) {
-        setAuthStep('email');
-        setEmailError('Google verification expired. Please sign in with Google again.');
-        return;
-      }
-
       const res = await fetch('/api/founder/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ firebaseIdToken: idToken, code: cleanCode })
+        body: JSON.stringify({ email: verifiedEmail, code: cleanCode })
       });
       const data = await tryParseJson(res);
       if (data !== null && res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
         const creds = { email: data.email, token: data.token };
         setSavedCreds(creds);
-        setPendingGoogleToken(null);
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
         setCodeError(null);
@@ -517,8 +486,8 @@ export const AdminDispatchModal: React.FC = () => {
     setSavedCreds(null);
     setIsAuthenticated(false);
     setAuthStep('email');
+    setEmailInput('');
     setVerifiedEmail('');
-    setPendingGoogleToken(null);
     setCodeInput('');
     setSetupCodeInput('');
     setConfirmSetupCodeInput('');
@@ -577,12 +546,11 @@ export const AdminDispatchModal: React.FC = () => {
       setSavedCreds(null);
       setIsAuthenticated(false);
       setCodeInput('');
-      if (auth.currentUser && isAuthorizedFounderUser(auth.currentUser)) {
-        setVerifiedEmail(auth.currentUser.email || savedCreds.email);
+      if (savedCreds.email) {
+        setVerifiedEmail(savedCreds.email);
         setAuthStep('code');
         setCodeError(res.error || 'Session expired — please re-enter your private code.');
       } else {
-        void disconnectFirebase();
         setAuthStep('email');
         setEmailError(res.error || 'Session expired. Please sign in again.');
       }
@@ -905,10 +873,10 @@ export const AdminDispatchModal: React.FC = () => {
               </h3>
               <p className="text-xs text-[#8A7463] mt-1.5 leading-relaxed max-w-xs mx-auto">
                 {authStep === 'email'
-                  ? 'Prove ownership with your authorized founder Google account. Automatic or saved passwords are blocked.'
+                  ? 'Type your authorized founder email address to continue. Automatic or saved passwords are blocked.'
                   : authStep === 'setup'
-                    ? 'Google verified. Create a brand-new manual private code (8+ chars with letters & numbers).'
-                    : 'Google verified. Manually type your private security access code to unlock.'}
+                    ? 'Email verified. Create a brand-new manual private code (8+ chars with letters & numbers).'
+                    : 'Email verified. Manually type your private security access code to unlock.'}
               </p>
             </div>
 
@@ -918,7 +886,7 @@ export const AdminDispatchModal: React.FC = () => {
                   ? 'bg-[#C5A880]/20 border-[#C5A880] text-[#C5A880] font-bold'
                   : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 font-bold'
               }`}>
-                1. Google Auth {authStep !== 'email' && '✓'}
+                1. Owner Email {authStep !== 'email' && '✓'}
               </span>
               <span className="text-[#8A7463]">→</span>
               <span className={`px-2.5 py-1 rounded-full border ${
@@ -931,9 +899,32 @@ export const AdminDispatchModal: React.FC = () => {
             </div>
 
             {authStep === 'email' ? (
-              <div className="space-y-4 pt-1">
-                <div className="p-3 rounded-xl bg-[#121110] border border-[#C5A880]/20 text-[11px] text-[#E8DFD1]/80 leading-relaxed">
-                  Only the verified owner Google account can proceed, followed by your manual private access code (no autofill or automatic passwords).
+              <form onSubmit={handleVerifyEmail} autoComplete="off" className="space-y-4 pt-1">
+                <div className="relative">
+                  <input
+                    type="text"
+                    inputMode="email"
+                    name="founder_manual_email_entry"
+                    value={emailInput}
+                    onChange={e => {
+                      setEmailInput(e.target.value);
+                      setEmailError(null);
+                    }}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                    placeholder="Type authorized founder email"
+                    className={`w-full text-center text-sm font-mono py-3.5 px-4 bg-[#121110] border rounded-xl outline-none transition-all text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70 ${
+                      emailError
+                        ? 'border-red-500 ring-2 ring-red-500/30'
+                        : 'border-[#C5A880]/40 focus:border-[#C5A880] focus:ring-2 focus:ring-[#C5A880]/20'
+                    }`}
+                  />
                 </div>
 
                 {emailError && (
@@ -943,15 +934,14 @@ export const AdminDispatchModal: React.FC = () => {
                 )}
 
                 <button
-                  type="button"
-                  onClick={handleGoogleVerify}
+                  type="submit"
                   disabled={isAuthenticating}
                   className="w-full py-3.5 bg-gradient-to-r from-[#C5A880] to-[#A88B60] hover:from-[#d4b993] hover:to-[#bfa378] text-[#121110] font-bold text-xs tracking-widest uppercase rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer font-sans disabled:opacity-60"
                 >
-                  <span>{isAuthenticating ? 'VERIFYING GOOGLE...' : 'VERIFY OWNER WITH GOOGLE'}</span>
+                  <span>{isAuthenticating ? 'VERIFYING EMAIL...' : 'VERIFY OWNER EMAIL'}</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
-              </div>
+              </form>
             ) : authStep === 'setup' ? (
               <form onSubmit={handleSetupFirstCode} autoComplete="off" className="space-y-3.5 pt-1 text-left">
                 <div className="px-3.5 py-2 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
@@ -963,7 +953,6 @@ export const AdminDispatchModal: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setAuthStep('email');
-                      setPendingGoogleToken(null);
                       setSetupCodeInput('');
                       setConfirmSetupCodeInput('');
                       setCodeError(null);
@@ -1061,7 +1050,6 @@ export const AdminDispatchModal: React.FC = () => {
                     type="button"
                     onClick={() => {
                       setAuthStep('email');
-                      setPendingGoogleToken(null);
                       setCodeInput('');
                       setCodeError(null);
                     }}
@@ -1128,7 +1116,7 @@ export const AdminDispatchModal: React.FC = () => {
 
             <div className="pt-2 text-[11px] text-[#8A7463] flex items-center justify-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500" />
-              <span>Google-verified &amp; manual code gate. No automatic passwords.</span>
+              <span>Owner email &amp; manual code gate. No automatic passwords.</span>
             </div>
           </div>
         </div>

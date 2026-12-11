@@ -9,6 +9,9 @@ import { isFromAwaitingPersistEpoch } from '../src/types/index.ts';
 import type { Order, OrderAnalytics, ProductSalesMetric } from '../src/types/index.ts';
 
 const AUTHORIZED_FOUNDER_EMAIL_HASHES = new Set([
+  '79af972227f5ba85b98a0c20bfec6834fa4575e6e8b33d9399350f6e3c623028',
+]);
+const REVOKED_FOUNDER_EMAIL_HASHES = new Set([
   '8c095f9276dbd5c3a691934538fd21bae818f2152a8588bc30195dc886114282',
   '2b54bc48854ede38cc2ea133c321fb68964de70a928997fc73df4cdaa5047663',
 ]);
@@ -405,7 +408,7 @@ function getAuthConfigurationState(): {
     envCode,
     accessCodeHash,
     setupRequired: !envCode && !accessCodeHash,
-    envConfigured: Boolean(envCode),
+    envConfigured: !accessCodeHash && Boolean(envCode),
     tokenVersion,
   };
 }
@@ -414,11 +417,11 @@ function verifySubmittedPasscode(input: string): boolean {
   const clean = input.trim();
   if (!clean || isWeakOrCompromisedCode(clean)) return false;
   const state = getAuthConfigurationState();
-  if (state.envCode) {
-    return verifyPlainEqual(clean, state.envCode);
-  }
   if (state.accessCodeHash) {
     return verifyHashedPasscode(clean, state.accessCodeHash);
+  }
+  if (state.envCode) {
+    return verifyPlainEqual(clean, state.envCode);
   }
   return false;
 }
@@ -791,6 +794,9 @@ function isAuthorizedFounderEmail(email: unknown): boolean {
   if (typeof email !== 'string') return false;
   const clean = email.trim().toLowerCase();
   if (!clean) return false;
+  const digest = crypto.createHash('sha256').update(`hairology:${clean}`).digest('hex');
+  if (AUTHORIZED_FOUNDER_EMAIL_HASHES.has(digest)) return true;
+  if (REVOKED_FOUNDER_EMAIL_HASHES.has(digest)) return false;
   const envRaw = (process.env.FOUNDER_AUTHORIZED_EMAILS || '').trim();
   if (envRaw) {
     const allowedFromEnv = envRaw
@@ -801,8 +807,7 @@ function isAuthorizedFounderEmail(email: unknown): boolean {
       return allowedFromEnv.includes(clean);
     }
   }
-  const digest = crypto.createHash('sha256').update(`hairology:${clean}`).digest('hex');
-  return AUTHORIZED_FOUNDER_EMAIL_HASHES.has(digest);
+  return false;
 }
 
 function requireFounderAuth(req: Request, res: Response, next: NextFunction): void {
@@ -861,6 +866,21 @@ export function attachApiRoutes(app: express.Express): void {
     res.json(getActivePaymentConfig());
   });
 
+  async function resolveAuthorizedFounder(body: unknown): Promise<{ email: string } | null> {
+    if (!body || typeof body !== 'object') return null;
+    const record = body as Record<string, unknown>;
+    if (typeof record.firebaseIdToken === 'string' && record.firebaseIdToken.trim().length >= 20) {
+      return verifyFounderGoogleIdToken(record.firebaseIdToken);
+    }
+    if (typeof record.email === 'string') {
+      const normalized = record.email.trim().toLowerCase();
+      if (normalized && isAuthorizedFounderEmail(normalized)) {
+        return { email: normalized };
+      }
+    }
+    return null;
+  }
+
   // ================= FOUNDER TWO-STEP AUTHENTICATION =================
   app.post('/api/founder/verify-email', async (req, res) => {
     const rateKey = getClientAttemptKey(req, 'verify-email');
@@ -873,13 +893,12 @@ export function attachApiRoutes(app: express.Express): void {
       return;
     }
 
-    const firebaseIdToken = req.body?.firebaseIdToken;
-    const verifiedGoogle = await verifyFounderGoogleIdToken(firebaseIdToken);
-    if (!verifiedGoogle) {
+    const verifiedOwner = await resolveAuthorizedFounder(req.body);
+    if (!verifiedOwner) {
       recordFailedAttempt(rateKey);
       res.status(403).json({
         valid: false,
-        error: 'Verified Google Sign-In with an authorized founder account is required.',
+        error: 'Access denied. Please enter the authorized founder email address.',
       });
       return;
     }
@@ -888,7 +907,7 @@ export function attachApiRoutes(app: express.Express): void {
     const { setupRequired, envConfigured } = getAuthConfigurationState();
     res.json({
       valid: true,
-      email: verifiedGoogle.email,
+      email: verifiedOwner.email,
       setupRequired,
       envConfigured,
     });
@@ -905,12 +924,12 @@ export function attachApiRoutes(app: express.Express): void {
       return;
     }
 
-    const verifiedGoogle = await verifyFounderGoogleIdToken(req.body?.firebaseIdToken);
-    if (!verifiedGoogle) {
+    const verifiedOwner = await resolveAuthorizedFounder(req.body);
+    if (!verifiedOwner) {
       recordFailedAttempt(rateKey);
       res.status(403).json({
         authenticated: false,
-        error: 'Google Sign-In verification expired or unauthorized. Please verify via Google again.',
+        error: 'Founder email verification failed. Please enter your authorized email again.',
       });
       return;
     }
@@ -942,8 +961,8 @@ export function attachApiRoutes(app: express.Express): void {
 
     res.json({
       authenticated: true,
-      email: verifiedGoogle.email,
-      token: signFounderToken(verifiedGoogle.email, nextVersion),
+      email: verifiedOwner.email,
+      token: signFounderToken(verifiedOwner.email, nextVersion),
       envConfigured: false,
       cardPaymentLink: getCardPaymentLink(),
     });
@@ -960,12 +979,12 @@ export function attachApiRoutes(app: express.Express): void {
       return;
     }
 
-    const verifiedGoogle = await verifyFounderGoogleIdToken(req.body?.firebaseIdToken);
-    if (!verifiedGoogle) {
+    const verifiedOwner = await resolveAuthorizedFounder(req.body);
+    if (!verifiedOwner) {
       recordFailedAttempt(rateKey);
       res.status(403).json({
         authenticated: false,
-        error: 'Verified Google Sign-In with an authorized founder account is required.',
+        error: 'Access denied. Please enter the authorized founder email address.',
       });
       return;
     }
@@ -993,8 +1012,8 @@ export function attachApiRoutes(app: express.Express): void {
     clearAttempts(rateKey);
     res.json({
       authenticated: true,
-      email: verifiedGoogle.email,
-      token: signFounderToken(verifiedGoogle.email, authState.tokenVersion),
+      email: verifiedOwner.email,
+      token: signFounderToken(verifiedOwner.email, authState.tokenVersion),
       envConfigured: authState.envConfigured,
       cardPaymentLink: getCardPaymentLink(),
     });
@@ -1002,13 +1021,6 @@ export function attachApiRoutes(app: express.Express): void {
 
   app.post('/api/founder/change-code', requireFounderAuth, (req, res) => {
     const authState = getAuthConfigurationState();
-    if (authState.envConfigured) {
-      res.status(400).json({
-        error: 'Access code is controlled by server environment secrets. Update it in Secrets.',
-      });
-      return;
-    }
-
     const newCode = typeof req.body?.newCode === 'string' ? req.body.newCode.trim() : '';
     const strengthError = validateNewPasscodeStrength(newCode);
     if (strengthError) {
