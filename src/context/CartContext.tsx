@@ -170,6 +170,7 @@ interface CartContextType {
     message: string;
   }>;
   disconnectFirebase: () => Promise<void>;
+  setFounderUnlocked: (unlocked: boolean) => void;
   recentAdminAlert: string | null;
   clearAdminAlert: () => void;
 }
@@ -622,8 +623,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lastFounderCredsRef = useRef<FounderAuthHeaders | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState(false);
+  const [isFounderUnlocked, setIsFounderUnlocked] = useState(false);
 
-  const isCloudSyncActive = Boolean(firebaseUser && isAuthorizedFounderUser(firebaseUser));
+  const isCloudSyncActive = Boolean(firebaseUser && isAuthorizedFounderUser(firebaseUser) && isFounderUnlocked);
   const isCloudSyncActiveRef = useRef<boolean>(isCloudSyncActive);
   isCloudSyncActiveRef.current = isCloudSyncActive;
 
@@ -732,6 +734,19 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void fsSyncAwaitingOrdersToCloud(awaitingToHeal, fsMap, purgedSet).catch(err => {
           console.warn('Firestore awaiting-order sync warning:', err);
         });
+      }
+
+      // Propagate cloud changes from any other panel into this server's persistent order store too
+      const creds = lastFounderCredsRef.current;
+      if (creds && merged.length > 0) {
+        void fetch('/api/orders/sync-cloud', {
+          method: 'POST',
+          headers: buildFounderHeaders(creds, true),
+          body: JSON.stringify({
+            orders: merged,
+            purgedIds: Array.from(authoritativeCloudPurges),
+          }),
+        }).catch(() => {});
       }
     };
 
@@ -1031,8 +1046,10 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const setOrdersAndAnalytics = useCallback((nextOrders: Order[], _nextAnalytics: OrderAnalytics | null) => {
-    saveVerifiedOrdersForever(nextOrders);
-    setOrders(nextOrders);
+    const { merged } = mergeAuthoritativeOrders(nextOrders, ordersRef.current);
+    ordersRef.current = merged;
+    saveVerifiedOrdersForever(merged);
+    setOrders(merged);
   }, []);
 
   const fetchFounderOrders = useCallback(async (founderAuth: FounderAuthHeaders, forceFirestoreRefresh = false): Promise<{ ok: boolean; error?: string; unauthorized?: boolean }> => {
@@ -2014,6 +2031,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         firebaseUserEmail: firebaseUser?.email || null,
         connectAndRetrieveFromFirebase,
         disconnectFirebase,
+        setFounderUnlocked: setIsFounderUnlocked,
         recentAdminAlert,
         clearAdminAlert,
       }}

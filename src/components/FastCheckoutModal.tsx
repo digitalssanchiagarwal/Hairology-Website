@@ -138,28 +138,28 @@ export const FastCheckoutModal: React.FC = () => {
       if (cancelled) return;
 
       const resolvedUpiId =
-        (apiCfg?.upiId && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiId : '') ||
         fsCfg?.upiId ||
+        (apiCfg?.upiId && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiId : '') ||
         apiCfg?.upiId ||
         USER_UPI_ID;
 
       const resolvedUpiName =
-        (apiCfg?.upiId && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiName : '') ||
         fsCfg?.upiName ||
+        (apiCfg?.upiId && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiName : '') ||
         apiCfg?.upiName ||
         'Ssanchi Agarwal';
 
       const resolvedQrMode: 'standard' | 'auto_amount' =
-        apiCfg?.qrMode === 'auto_amount' || fsCfg?.qrMode === 'auto_amount'
+        (fsCfg?.qrMode || apiCfg?.qrMode) === 'auto_amount'
           ? 'auto_amount'
           : 'standard';
 
       setPaymentConfig({
         upiId: resolvedUpiId,
         upiName: resolvedUpiName,
-        backupUpiId: apiCfg?.backupUpiId || fsCfg?.backupUpiId || '',
-        backupUpiName: apiCfg?.backupUpiName || fsCfg?.backupUpiName || '',
-        upiMobileNumber: apiCfg?.upiMobileNumber || fsCfg?.upiMobileNumber || '',
+        backupUpiId: fsCfg?.backupUpiId || apiCfg?.backupUpiId || '',
+        backupUpiName: fsCfg?.backupUpiName || apiCfg?.backupUpiName || '',
+        upiMobileNumber: fsCfg?.upiMobileNumber || apiCfg?.upiMobileNumber || '',
         qrMode: resolvedQrMode,
       });
     };

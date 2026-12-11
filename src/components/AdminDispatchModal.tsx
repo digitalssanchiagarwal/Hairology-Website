@@ -118,7 +118,8 @@ export const AdminDispatchModal: React.FC = () => {
     isFirebaseConnected,
     firebaseUserEmail,
     connectAndRetrieveFromFirebase,
-    disconnectFirebase
+    disconnectFirebase,
+    setFounderUnlocked
   } = useCart();
 
   // Two-Step Authentication Gate State (Verified Google Account -> Manual Private Access Code)
@@ -273,7 +274,12 @@ export const AdminDispatchModal: React.FC = () => {
     };
   }, [isAdminOpen, isAuthenticated, savedCreds, fetchFounderOrders]);
 
-  // Load current UPI & scanner settings when Founder Panel opens
+  // Inform CartContext whether Founder Panel is actively unlocked so Cloud Sync auto-resumes securely on unlock
+  useEffect(() => {
+    setFounderUnlocked(isAdminOpen && isAuthenticated);
+  }, [isAdminOpen, isAuthenticated, setFounderUnlocked]);
+
+  // Load current UPI & scanner settings when Founder Panel opens (prioritize Firestore live config so all panels match)
   useEffect(() => {
     if (!isAdminOpen || !isAuthenticated) return;
     let cancelled = false;
@@ -285,30 +291,30 @@ export const AdminDispatchModal: React.FC = () => {
     ]).then(([apiCfg, fsCfg]) => {
       if (cancelled) return;
       const upiId =
-        (typeof apiCfg?.upiId === 'string' && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiId : '') ||
         fsCfg?.upiId ||
+        (typeof apiCfg?.upiId === 'string' && apiCfg.upiId !== USER_UPI_ID ? apiCfg.upiId : '') ||
         (typeof apiCfg?.upiId === 'string' ? apiCfg.upiId : '') ||
         USER_UPI_ID;
       const upiName =
+        fsCfg?.upiName ||
         (typeof apiCfg?.upiId === 'string' && apiCfg.upiId !== USER_UPI_ID && typeof apiCfg?.upiName === 'string'
           ? apiCfg.upiName
           : '') ||
-        fsCfg?.upiName ||
         (typeof apiCfg?.upiName === 'string' ? apiCfg.upiName : '') ||
         'Ssanchi Agarwal';
       setCfgUpiId(upiId);
       setCfgUpiName(upiName);
       setCfgBackupUpiId(
-        (typeof apiCfg?.backupUpiId === 'string' ? apiCfg.backupUpiId : '') || fsCfg?.backupUpiId || ''
+        fsCfg?.backupUpiId || (typeof apiCfg?.backupUpiId === 'string' ? apiCfg.backupUpiId : '') || ''
       );
       setCfgBackupUpiName(
-        (typeof apiCfg?.backupUpiName === 'string' ? apiCfg.backupUpiName : '') || fsCfg?.backupUpiName || ''
+        fsCfg?.backupUpiName || (typeof apiCfg?.backupUpiName === 'string' ? apiCfg.backupUpiName : '') || ''
       );
       setCfgUpiMobileNumber(
-        (typeof apiCfg?.upiMobileNumber === 'string' ? apiCfg.upiMobileNumber : '') || fsCfg?.upiMobileNumber || ''
+        fsCfg?.upiMobileNumber || (typeof apiCfg?.upiMobileNumber === 'string' ? apiCfg.upiMobileNumber : '') || ''
       );
       setCfgQrMode(
-        apiCfg?.qrMode === 'auto_amount' || fsCfg?.qrMode === 'auto_amount' ? 'auto_amount' : 'standard'
+        (fsCfg?.qrMode || apiCfg?.qrMode) === 'auto_amount' ? 'auto_amount' : 'standard'
       );
     });
     return () => {
@@ -483,7 +489,7 @@ export const AdminDispatchModal: React.FC = () => {
       }
       if (res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
         const creds = { email: data.email, token: data.token };
-        if (Array.isArray(data.orders) && data.orders.length > 0 && orders.length === 0) {
+        if (Array.isArray(data.orders) && data.orders.length > 0) {
           setOrdersAndAnalytics(data.orders as Order[], null);
         }
         setSavedCreds(creds);
@@ -523,7 +529,7 @@ export const AdminDispatchModal: React.FC = () => {
       }).catch(() => {});
     }
     scrubLegacyCredentialStorage();
-    void disconnectFirebase();
+    setFounderUnlocked(false);
     setSavedCreds(null);
     setIsAuthenticated(false);
     setAuthStep('email');

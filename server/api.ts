@@ -1474,16 +1474,26 @@ export function attachApiRoutes(app: express.Express): void {
   app.post('/api/orders/sync-cloud', requireFounderAuth, (req, res) => {
     try {
       const incomingOrders = Array.isArray(req.body?.orders) ? (req.body.orders as Order[]) : [];
+      const activePaidIds = new Set(
+        incomingOrders
+          .filter(o => o && typeof o.id === 'string' && o.paymentStatus === 'PAID')
+          .map(o => o.id)
+      );
       const incomingPurgedIds = Array.isArray(req.body?.purgedIds)
-        ? (req.body.purgedIds as unknown[]).filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+        ? (req.body.purgedIds as unknown[]).filter(
+            (x): x is string => typeof x === 'string' && x.trim().length > 0 && !activePaidIds.has(x.trim())
+          )
         : [];
       if (incomingPurgedIds.length > 0) {
         addPurgedOrderIds(incomingPurgedIds);
         addDismissedIds(incomingPurgedIds);
       }
+      for (const paidId of activePaidIds) {
+        removePurgedOrderId(paidId);
+      }
       const dismissedSet = new Set(readDismissedIds());
       const purgedSet = new Set(readPurgedOrderIds());
-      const currentOrders = readOrders().filter(o => !purgedSet.has(o.id));
+      const currentOrders = readOrders().filter(o => o.paymentStatus === 'PAID' || !purgedSet.has(o.id));
       const deliveryRank: Record<Order['orderStatus'], number> = {
         PAYMENT_FAILED: 0,
         PENDING_CONFIRMATION: 1,
