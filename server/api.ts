@@ -37,7 +37,7 @@ const WEAK_COMMON_CODES = new Set([
   'automatic',
   'default123',
 ]);
-const SESSION_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const SESSION_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
 const RUNTIME_SESSION_KEY =
   process.env.FOUNDER_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const CONNECTED_UPI_ID = 'guddan1102@okhdfcbank';
@@ -476,8 +476,12 @@ function signFounderToken(email: string, tokenVersion: number): string {
   return token;
 }
 
+const revokedTokenDigests = new Set<string>();
+
 function verifyFounderToken(token: string): { email: string; v: number } | null {
   const cleanToken = token.trim();
+  const incomingDigest = hashTokenDigest(cleanToken);
+  if (revokedTokenDigests.has(incomingDigest)) return null;
   const parts = cleanToken.split('.');
   if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
   const [encodedPayload, providedSig] = parts;
@@ -537,8 +541,14 @@ function verifyFounderToken(token: string): { email: string; v: number } | null 
 }
 
 const AUTH_RATE_LIMIT_MAX = 5;
+const GLOBAL_AUTH_RATE_LIMIT_MAX = 12;
 const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+const FAILED_AUTH_DELAY_MS = 650;
 const authAttempts = new Map<string, { count: number; resetAt: number }>();
+
+function slowDownFailedAuth(): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, FAILED_AUTH_DELAY_MS));
+}
 
 function getClientAttemptKey(req: Request, scope: string): string {
   const forwarded = req.headers['x-forwarded-for'];
@@ -551,7 +561,11 @@ function getClientAttemptKey(req: Request, scope: string): string {
   return `${scope}:${rawIp || 'unknown'}`;
 }
 
-function checkRateLimit(key: string): { limited: boolean; retryMinutes: number } {
+function getGlobalAttemptKey(scope: string): string {
+  return `global:${scope}`;
+}
+
+function checkBucket(key: string, maxAttempts: number): { limited: boolean; retryMinutes: number } {
   const now = Date.now();
   const entry = authAttempts.get(key);
   if (!entry) return { limited: false, retryMinutes: 0 };
@@ -559,14 +573,24 @@ function checkRateLimit(key: string): { limited: boolean; retryMinutes: number }
     authAttempts.delete(key);
     return { limited: false, retryMinutes: 0 };
   }
-  if (entry.count >= AUTH_RATE_LIMIT_MAX) {
+  if (entry.count >= maxAttempts) {
     const retryMinutes = Math.max(1, Math.ceil((entry.resetAt - now) / 60_000));
     return { limited: true, retryMinutes };
   }
   return { limited: false, retryMinutes: 0 };
 }
 
-function recordFailedAttempt(key: string): void {
+function checkRateLimit(key: string, scope?: string): { limited: boolean; retryMinutes: number } {
+  const ipCheck = checkBucket(key, AUTH_RATE_LIMIT_MAX);
+  if (ipCheck.limited) return ipCheck;
+  if (scope) {
+    const globalCheck = checkBucket(getGlobalAttemptKey(scope), GLOBAL_AUTH_RATE_LIMIT_MAX);
+    if (globalCheck.limited) return globalCheck;
+  }
+  return { limited: false, retryMinutes: 0 };
+}
+
+function incrementBucket(key: string): void {
   const now = Date.now();
   const entry = authAttempts.get(key);
   if (!entry || now >= entry.resetAt) {
@@ -577,8 +601,18 @@ function recordFailedAttempt(key: string): void {
   }
 }
 
-function clearAttempts(key: string): void {
+function recordFailedAttempt(key: string, scope?: string): void {
+  incrementBucket(key);
+  if (scope) {
+    incrementBucket(getGlobalAttemptKey(scope));
+  }
+}
+
+function clearAttempts(key: string, scope?: string): void {
   authAttempts.delete(key);
+  if (scope) {
+    authAttempts.delete(getGlobalAttemptKey(scope));
+  }
 }
 
 function getCardPaymentLink(): string {
@@ -814,37 +848,27 @@ function requireFounderAuth(req: Request, res: Response, next: NextFunction): vo
   const authHeader = req.headers['authorization'];
   const headerEmail = req.headers['x-founder-email'];
 
-  if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
-    const verified = verifyFounderToken(token);
-    if (!verified) {
-      res.status(401).json({
-        error: 'Session expired or revoked. Please sign in again with your new founder security code.',
-      });
-      return;
-    }
-    if (typeof headerEmail === 'string' && headerEmail.trim().toLowerCase() !== verified.email) {
-      res.status(403).json({ error: 'Access denied. Founder email mismatch.' });
-      return;
-    }
-    (req as Request & { founderEmail?: string }).founderEmail = verified.email;
-    next();
+  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+    res.status(403).json({ error: 'Access denied. Founder authentication required.' });
     return;
   }
 
-  const code = req.headers['x-founder-code'];
-
-  if (!isAuthorizedFounderEmail(headerEmail)) {
-    res.status(403).json({ error: 'Access denied. Unauthorized founder email.' });
+  const token = authHeader.slice(7).trim();
+  const verified = verifyFounderToken(token);
+  if (!verified) {
+    res.status(401).json({
+      error: 'Session expired or revoked. Please sign in again with your private founder security code.',
+    });
     return;
   }
 
-  if (typeof code !== 'string' || !verifySubmittedPasscode(code)) {
-    res.status(401).json({ error: 'Invalid or revoked founder security access code.' });
+  if (typeof headerEmail === 'string' && headerEmail.trim().toLowerCase() !== verified.email) {
+    res.status(403).json({ error: 'Access denied. Founder email mismatch.' });
     return;
   }
 
-  (req as Request & { founderEmail?: string }).founderEmail = String(headerEmail).trim().toLowerCase();
+  (req as Request & { founderEmail?: string; founderToken?: string }).founderEmail = verified.email;
+  (req as Request & { founderEmail?: string; founderToken?: string }).founderToken = token;
   next();
 }
 
@@ -884,18 +908,19 @@ export function attachApiRoutes(app: express.Express): void {
   // ================= FOUNDER TWO-STEP AUTHENTICATION =================
   app.post('/api/founder/verify-email', async (req, res) => {
     const rateKey = getClientAttemptKey(req, 'verify-email');
-    const limit = checkRateLimit(rateKey);
+    const limit = checkRateLimit(rateKey, 'verify-email');
     if (limit.limited) {
       res.status(429).json({
         valid: false,
-        error: `Too many failed attempts. Please try again in ${limit.retryMinutes} minute(s).`,
+        error: `Too many failed attempts. Locked for ${limit.retryMinutes} minute(s).`,
       });
       return;
     }
 
     const verifiedOwner = await resolveAuthorizedFounder(req.body);
     if (!verifiedOwner) {
-      recordFailedAttempt(rateKey);
+      recordFailedAttempt(rateKey, 'verify-email');
+      await slowDownFailedAuth();
       res.status(403).json({
         valid: false,
         error: 'Access denied. Please enter the authorized founder email address.',
@@ -903,7 +928,7 @@ export function attachApiRoutes(app: express.Express): void {
       return;
     }
 
-    clearAttempts(rateKey);
+    authAttempts.delete(rateKey);
     const { setupRequired, envConfigured } = getAuthConfigurationState();
     res.json({
       valid: true,
@@ -915,21 +940,23 @@ export function attachApiRoutes(app: express.Express): void {
 
   app.post('/api/founder/setup-code', async (req, res) => {
     const rateKey = getClientAttemptKey(req, 'setup-code');
-    const limit = checkRateLimit(rateKey);
+    const limit = checkRateLimit(rateKey, 'setup-code');
     if (limit.limited) {
       res.status(429).json({
         authenticated: false,
-        error: `Too many attempts. Please wait ${limit.retryMinutes} minute(s).`,
+        error: `Too many attempts. Locked for ${limit.retryMinutes} minute(s).`,
       });
       return;
     }
 
-    const verifiedOwner = await resolveAuthorizedFounder(req.body);
+    // First-time setup on an unconfigured server requires verified Google ownership to prevent takeover
+    const verifiedOwner = await verifyFounderGoogleIdToken(req.body?.firebaseIdToken);
     if (!verifiedOwner) {
-      recordFailedAttempt(rateKey);
+      recordFailedAttempt(rateKey, 'setup-code');
+      await slowDownFailedAuth();
       res.status(403).json({
         authenticated: false,
-        error: 'Founder email verification failed. Please enter your authorized email again.',
+        error: 'Initial password setup requires verified founder Google Sign-In or FOUNDER_ACCESS_CODE in server secrets.',
       });
       return;
     }
@@ -957,7 +984,7 @@ export function attachApiRoutes(app: express.Express): void {
       tokenVersion: nextVersion,
       sessionHashes: [],
     });
-    clearAttempts(rateKey);
+    clearAttempts(rateKey, 'setup-code');
 
     res.json({
       authenticated: true,
@@ -970,7 +997,7 @@ export function attachApiRoutes(app: express.Express): void {
 
   app.post('/api/founder/login', async (req, res) => {
     const rateKey = getClientAttemptKey(req, 'login');
-    const limit = checkRateLimit(rateKey);
+    const limit = checkRateLimit(rateKey, 'login');
     if (limit.limited) {
       res.status(429).json({
         authenticated: false,
@@ -981,10 +1008,11 @@ export function attachApiRoutes(app: express.Express): void {
 
     const verifiedOwner = await resolveAuthorizedFounder(req.body);
     if (!verifiedOwner) {
-      recordFailedAttempt(rateKey);
+      recordFailedAttempt(rateKey, 'login');
+      await slowDownFailedAuth();
       res.status(403).json({
         authenticated: false,
-        error: 'Access denied. Please enter the authorized founder email address.',
+        error: 'Access denied. Invalid founder credentials.',
       });
       return;
     }
@@ -995,13 +1023,14 @@ export function attachApiRoutes(app: express.Express): void {
       res.status(409).json({
         authenticated: false,
         setupRequired: true,
-        error: 'Please create your brand-new private access code.',
+        error: 'Please configure FOUNDER_ACCESS_CODE in server secrets to unlock this panel.',
       });
       return;
     }
 
     if (!verifySubmittedPasscode(code)) {
-      recordFailedAttempt(rateKey);
+      recordFailedAttempt(rateKey, 'login');
+      await slowDownFailedAuth();
       res.status(401).json({
         authenticated: false,
         error: 'Incorrect security code. Please enter your private code manually.',
@@ -1009,7 +1038,8 @@ export function attachApiRoutes(app: express.Express): void {
       return;
     }
 
-    clearAttempts(rateKey);
+    clearAttempts(rateKey, 'login');
+    clearAttempts(getClientAttemptKey(req, 'verify-email'), 'verify-email');
     res.json({
       authenticated: true,
       email: verifiedOwner.email,
@@ -1017,6 +1047,28 @@ export function attachApiRoutes(app: express.Express): void {
       envConfigured: authState.envConfigured,
       cardPaymentLink: getCardPaymentLink(),
     });
+  });
+
+  app.post('/api/founder/logout', requireFounderAuth, (req, res) => {
+    const activeToken = (req as Request & { founderToken?: string }).founderToken || '';
+    if (activeToken) {
+      const digest = hashTokenDigest(activeToken);
+      revokedTokenDigests.add(digest);
+      if (revokedTokenDigests.size > 500) {
+        const first = revokedTokenDigests.values().next().value;
+        if (first) revokedTokenDigests.delete(first);
+      }
+      try {
+        const cfg = readFounderConfig();
+        const existing = Array.isArray(cfg.sessionHashes) ? cfg.sessionHashes : [];
+        writeFounderConfig({
+          sessionHashes: existing.filter(entry => entry && entry.hash !== digest),
+        });
+      } catch {
+        // best effort
+      }
+    }
+    res.json({ success: true });
   });
 
   app.post('/api/founder/change-code', requireFounderAuth, (req, res) => {
@@ -1556,21 +1608,34 @@ export function attachApiRoutes(app: express.Express): void {
   });
 
   // Android GPay / Bank Notification Webhook -> highlights matching pending order in Founder Panel ONLY (never confirms PAID without founder tap)
-  app.post('/api/upi/auto-confirm-webhook', (req, res) => {
+  app.post('/api/upi/auto-confirm-webhook', async (req, res) => {
     try {
+      const rateKey = getClientAttemptKey(req, 'upi-webhook');
+      const limit = checkRateLimit(rateKey, 'upi-webhook');
+      if (limit.limited) {
+        res.status(429).json({ error: `Too many webhook attempts. Locked for ${limit.retryMinutes} minute(s).` });
+        return;
+      }
+
       const envWebhookSecret = (process.env.UPI_WEBHOOK_SECRET || '').trim();
+      if (!envWebhookSecret) {
+        res.status(503).json({ error: 'Webhook secret is not configured on server.' });
+        return;
+      }
+
       const providedSecret = String(
-        req.headers['x-webhook-secret'] || req.body?.secret || req.query?.secret || ''
+        req.headers['x-webhook-secret'] || req.body?.secret || ''
       ).trim();
 
-      const authorized = envWebhookSecret
-        ? Boolean(providedSecret && verifyPlainEqual(providedSecret, envWebhookSecret))
-        : Boolean(providedSecret && verifySubmittedPasscode(providedSecret));
+      const authorized = Boolean(providedSecret && verifyPlainEqual(providedSecret, envWebhookSecret));
 
       if (!authorized) {
+        recordFailedAttempt(rateKey, 'upi-webhook');
+        await slowDownFailedAuth();
         res.status(401).json({ error: 'Unauthorized webhook secret.' });
         return;
       }
+      clearAttempts(rateKey, 'upi-webhook');
 
       const text = String(req.body?.text || req.body?.message || req.body?.notification || '');
       let amount = Number(req.body?.amount || 0);

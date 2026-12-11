@@ -342,7 +342,7 @@ export const AdminDispatchModal: React.FC = () => {
 
   const handleVerifyEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = emailInput.trim().toLowerCase();
+    const cleanEmail = emailInput.replace(/\s+/g, '').toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       setEmailError('Please type your authorized founder email address.');
       return;
@@ -357,7 +357,11 @@ export const AdminDispatchModal: React.FC = () => {
         body: JSON.stringify({ email: cleanEmail }),
       });
       const data = await tryParseJson(res);
-      if (data !== null && res.ok && data.valid && typeof data.email === 'string') {
+      if (data === null) {
+        setEmailError(`Verification server is refreshing (HTTP ${res.status}). Please reload the page and try again.`);
+        return;
+      }
+      if (res.ok && data.valid && typeof data.email === 'string') {
         setVerifiedEmail(data.email);
         setCodeInput('');
         setSetupCodeInput('');
@@ -366,13 +370,13 @@ export const AdminDispatchModal: React.FC = () => {
         setAuthStep(data.setupRequired ? 'setup' : 'code');
       } else {
         setEmailError(
-          typeof data?.error === 'string'
+          typeof data.error === 'string'
             ? data.error
             : 'Access denied. Please enter the authorized founder email address.'
         );
       }
     } catch {
-      setEmailError('Unable to reach verification server. Please check your connection and try again.');
+      setEmailError('Unable to reach verification server. Please reload the page and try again.');
     } finally {
       setIsAuthenticating(false);
     }
@@ -409,7 +413,11 @@ export const AdminDispatchModal: React.FC = () => {
         body: JSON.stringify({ email: verifiedEmail, newCode: cleanNew }),
       });
       const data = await tryParseJson(res);
-      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
+      if (data === null) {
+        setCodeError(`Security server is refreshing (HTTP ${res.status}). Please reload the page and try again.`);
+        return;
+      }
+      if (res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
         const creds = { email: data.email, token: data.token };
         setSavedCreds(creds);
         setEnvCodeConfigured(Boolean(data.envConfigured));
@@ -420,7 +428,7 @@ export const AdminDispatchModal: React.FC = () => {
         showToast('New private security code activated!', 5000);
       } else {
         setCodeError(
-          typeof data?.error === 'string'
+          typeof data.error === 'string'
             ? data.error
             : 'Unable to save new security code. Please choose a stronger custom code.'
         );
@@ -452,20 +460,24 @@ export const AdminDispatchModal: React.FC = () => {
         body: JSON.stringify({ email: verifiedEmail, code: cleanCode })
       });
       const data = await tryParseJson(res);
-      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
+      if (data === null) {
+        setCodeError(`Security server is refreshing (HTTP ${res.status}). Please reload the page and try again.`);
+        return;
+      }
+      if (res.ok && data.authenticated && typeof data.token === 'string' && typeof data.email === 'string') {
         const creds = { email: data.email, token: data.token };
         setSavedCreds(creds);
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
         setCodeError(null);
         setCodeInput('');
-      } else if (data?.setupRequired) {
+      } else if (data.setupRequired) {
         setCodeError(null);
         setCodeInput('');
         setAuthStep('setup');
       } else {
         setCodeError(
-          typeof data?.error === 'string'
+          typeof data.error === 'string'
             ? data.error
             : 'Incorrect security code. Please enter your private code manually.'
         );
@@ -481,6 +493,15 @@ export const AdminDispatchModal: React.FC = () => {
     if (justVerifiedOrderId) {
       markWhatsappPromptDone(justVerifiedOrderId);
     }
+    if (savedCreds?.token) {
+      void fetch('/api/founder/logout', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${savedCreds.token}`,
+          'x-founder-email': savedCreds.email,
+        },
+      }).catch(() => {});
+    }
     scrubLegacyCredentialStorage();
     void disconnectFirebase();
     setSavedCreds(null);
@@ -494,6 +515,33 @@ export const AdminDispatchModal: React.FC = () => {
     setEmailError(null);
     setCodeError(null);
   };
+
+  // Auto-lock Founder Panel after 15 minutes of inactivity so unattended sessions cannot be used
+  useEffect(() => {
+    if (!isAdminOpen || !isAuthenticated) return;
+    const IDLE_LOCK_MS = 15 * 60 * 1000;
+    let timer = window.setTimeout(() => {
+      handleLockSession();
+      setEmailError('Session locked automatically after 15 minutes of inactivity.');
+    }, IDLE_LOCK_MS);
+    const resetIdleTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        handleLockSession();
+        setEmailError('Session locked automatically after 15 minutes of inactivity.');
+      }, IDLE_LOCK_MS);
+    };
+    const events: (keyof WindowEventMap)[] = ['pointerdown', 'keydown', 'scroll'];
+    for (const ev of events) {
+      window.addEventListener(ev, resetIdleTimer, { passive: true });
+    }
+    return () => {
+      window.clearTimeout(timer);
+      for (const ev of events) {
+        window.removeEventListener(ev, resetIdleTimer);
+      }
+    };
+  }, [isAdminOpen, isAuthenticated, savedCreds]);
 
   const handleLockAndClose = () => {
     handleLockSession();
