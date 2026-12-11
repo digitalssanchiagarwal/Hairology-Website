@@ -29,10 +29,11 @@ service cloud.firestore {
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
         (
           request.auth.token.email_verified == true &&
-          (
-            request.auth.token.email == 'digitalssanchiagarwal@gmail.com' ||
-            request.auth.token.email == 'guddan1102@gmail.com'
-          )
+          request.auth.token.email is string &&
+          hashing.sha256('hairology:' + request.auth.token.email.lower()).toHexString().lower() in [
+            '8c095f9276dbd5c3a691934538fd21bae818f2152a8588bc30195dc886114282',
+            '2b54bc48854ede38cc2ea133c321fb68964de70a928997fc73df4cdaa5047663'
+          ]
         )
       );
     }

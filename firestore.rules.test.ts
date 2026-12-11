@@ -54,7 +54,7 @@ export const DIRTY_DOZEN_SECURITY_CASES = [
     name: '7. Unverified Founder Email Spoof',
     operation: 'list',
     path: '/orders',
-    auth: { uid: 'spoof-1', token: { email: 'guddan1102@gmail.com', email_verified: false } },
+    auth: { uid: 'spoof-1', token: { email: 'founder@example.com', email_verified: false } },
     expected: 'PERMISSION_DENIED',
   },
   {

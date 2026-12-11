@@ -8,10 +8,10 @@ import { getAuth as getAdminAuth } from 'firebase-admin/auth';
 import { isFromAwaitingPersistEpoch } from '../src/types/index.ts';
 import type { Order, OrderAnalytics, ProductSalesMetric } from '../src/types/index.ts';
 
-export const AUTHORIZED_FOUNDER_EMAILS = [
-  'guddan1102@gmail.com',
-  'digitalssanchiagarwal@gmail.com',
-];
+const AUTHORIZED_FOUNDER_EMAIL_HASHES = new Set([
+  '8c095f9276dbd5c3a691934538fd21bae818f2152a8588bc30195dc886114282',
+  '2b54bc48854ede38cc2ea133c321fb68964de70a928997fc73df4cdaa5047663',
+]);
 const WEAK_COMMON_CODES = new Set([
   '1234',
   '0000',
@@ -789,7 +789,20 @@ function computeOrderAnalytics(orders: Order[]): OrderAnalytics {
 
 function isAuthorizedFounderEmail(email: unknown): boolean {
   if (typeof email !== 'string') return false;
-  return AUTHORIZED_FOUNDER_EMAILS.includes(email.trim().toLowerCase());
+  const clean = email.trim().toLowerCase();
+  if (!clean) return false;
+  const envRaw = (process.env.FOUNDER_AUTHORIZED_EMAILS || '').trim();
+  if (envRaw) {
+    const allowedFromEnv = envRaw
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (allowedFromEnv.length > 0) {
+      return allowedFromEnv.includes(clean);
+    }
+  }
+  const digest = crypto.createHash('sha256').update(`hairology:${clean}`).digest('hex');
+  return AUTHORIZED_FOUNDER_EMAIL_HASHES.has(digest);
 }
 
 function requireFounderAuth(req: Request, res: Response, next: NextFunction): void {
