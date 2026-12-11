@@ -1,8 +1,15 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signOut,
+  User,
+} from 'firebase/auth';
 import { CartItem, AppliedCoupon, Order, OrderAnalytics, ProductSalesMetric, isFromAwaitingPersistEpoch } from '../types';
 import { PRODUCTS, ADMIN_PHONE, USER_UPI_ID } from '../data/products';
-import { auth, googleProvider, isAuthorizedFounderUser } from '../firebase';
+import { auth, googleProvider, isAuthorizedFounderUser, firebaseProjectId, firebaseDatabaseId } from '../firebase';
 import {
   fsFetchAllOrdersOnce,
   fsFetchDeletedOrderIds,
@@ -112,7 +119,7 @@ interface CartContextType {
   analytics: OrderAnalytics;
   upsertOrder: (order: Order) => void;
   setOrdersAndAnalytics: (orders: Order[], analytics: OrderAnalytics | null) => void;
-  fetchFounderOrders: (founderAuth: FounderAuthHeaders, forceFirestoreRefresh?: boolean) => Promise<{ ok: boolean; error?: string; unauthorized?: boolean }>;
+  fetchFounderOrders: (founderAuth: FounderAuthHeaders, forceFirestoreRefresh?: boolean) => Promise<{ ok: boolean; error?: string; unauthorized?: boolean; revoked?: boolean }>;
   updateOrderStatus: (
     orderId: string,
     status: Order['orderStatus'],
@@ -160,6 +167,9 @@ interface CartContextType {
   ) => Promise<{ ok: boolean; message?: string }>;
   isFirebaseConnected: boolean;
   firebaseUserEmail: string | null;
+  firebaseSyncError: string | null;
+  unauthorizedDomainHost: string | null;
+  firebaseAuthSettingsUrl: string;
   connectAndRetrieveFromFirebase: (
     founderAuth?: FounderAuthHeaders
   ) => Promise<{
@@ -168,6 +178,8 @@ interface CartContextType {
     paidCount: number;
     pendingCount: number;
     message: string;
+    unauthorizedDomainHost?: string;
+    redirecting?: boolean;
   }>;
   disconnectFirebase: () => Promise<void>;
   setFounderUnlocked: (unlocked: boolean) => void;
@@ -624,10 +636,27 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isFirebaseAuthReady, setIsFirebaseAuthReady] = useState(false);
   const [isFounderUnlocked, setIsFounderUnlocked] = useState(false);
+  const [firebaseSyncError, setFirebaseSyncError] = useState<string | null>(null);
+  const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
+  const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`;
 
   const isCloudSyncActive = Boolean(firebaseUser && isAuthorizedFounderUser(firebaseUser) && isFounderUnlocked);
   const isCloudSyncActiveRef = useRef<boolean>(isCloudSyncActive);
   isCloudSyncActiveRef.current = isCloudSyncActive;
+
+  const formatFirestoreDiagnostic = useCallback((err: unknown): string => {
+    const raw = err instanceof Error ? err.message : String(err || '');
+    if (raw.includes('Quota exceeded')) {
+      return `Firestore daily free-tier quota exceeded (resets midnight Pacific). Manage database: https://console.firebase.google.com/project/${firebaseProjectId}/firestore/databases/${firebaseDatabaseId}/data?openUpgradeDialog=true`;
+    }
+    if (raw.toLowerCase().includes('permission-denied') || raw.toLowerCase().includes('missing or insufficient permissions')) {
+      return 'Firebase denied access for this Google account. Disconnect and sign in with your authorized founder Gmail account.';
+    }
+    if (raw.toLowerCase().includes('offline') || raw.toLowerCase().includes('unavailable')) {
+      return 'Unable to reach Firebase Cloud right now. Check your internet connection and tap Retrieve All Orders.';
+    }
+    return 'Firebase Cloud sync hit a temporary issue. Tap Retrieve All Orders to retry.';
+  }, []);
 
   const getEffectivePurgedSet = useCallback((): Set<string> => {
     const set = readPurgedIds();
@@ -655,7 +684,59 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   useEffect(() => {
+    const FORCE_LOGOUT_EPOCH_KEY = 'hairology_founder_epoch_v3_logged_out';
+    const REDIRECT_FLAG_KEY = 'hairology_pending_firebase_redirect_v1';
+    let enforcedOnce = false;
+
+    void getRedirectResult(auth)
+      .then(result => {
+        try {
+          if (sessionStorage.getItem(REDIRECT_FLAG_KEY)) {
+            sessionStorage.removeItem(REDIRECT_FLAG_KEY);
+            setIsAdminOpen(true);
+          }
+        } catch {
+          // ignore
+        }
+        if (result?.user) {
+          if (isAuthorizedFounderUser(result.user)) {
+            setUnauthorizedDomainHost(null);
+            setFirebaseSyncError(null);
+            setFirebaseUser(result.user);
+          } else {
+            const pickedEmail = result.user.email || 'this Google account';
+            setFirebaseSyncError(
+              `Google account ${pickedEmail} is not authorized. Please sign in with your authorized founder Gmail account.`
+            );
+            void signOut(auth).catch(() => {});
+          }
+        }
+      })
+      .catch(err => {
+        const msg = err instanceof Error ? err.message : String(err || '');
+        if (msg.includes('unauthorized-domain') && typeof window !== 'undefined') {
+          setUnauthorizedDomainHost(window.location.hostname);
+          setFirebaseSyncError(
+            `Domain "${window.location.hostname}" is not yet added to Firebase Authorized Domains.`
+          );
+        }
+      });
+
     const unsub = onAuthStateChanged(auth, user => {
+      try {
+        if (!enforcedOnce && !localStorage.getItem(FORCE_LOGOUT_EPOCH_KEY)) {
+          enforcedOnce = true;
+          localStorage.setItem(FORCE_LOGOUT_EPOCH_KEY, '1');
+          if (user) {
+            setFirebaseUser(null);
+            setIsFirebaseAuthReady(true);
+            void signOut(auth).catch(() => {});
+            return;
+          }
+        }
+      } catch {
+        // ignore storage restrictions
+      }
       setFirebaseUser(user);
       setIsFirebaseAuthReady(true);
     });
@@ -678,32 +759,28 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!hasSyncedCloudTombstonesRef.current || !hasLoadedCloudOrdersRef.current) return;
       const fsMap = firestoreMapRef.current;
 
-      // Never allow stale browser localStorage purges to delete an already-accepted (PAID) order in Firestore.
-      // Only explicit Firestore deletion tombstones or in-session founder Delete clicks may remove a PAID cloud order.
+      // Only explicit Firestore deletion tombstones or in-session founder Delete clicks may delete orders from Firestore.
+      // Never allow stale browser localStorage purges to wipe accepted (PAID) or fresh PENDING orders in cloud.
       const authoritativeCloudPurges = new Set([
         ...cloudDeletedIdsRef.current,
         ...localDeletedIdsRef.current,
       ]);
       for (const [id, ord] of fsMap.entries()) {
-        if (ord.paymentStatus === 'PAID' && !authoritativeCloudPurges.has(id)) {
+        if (!authoritativeCloudPurges.has(id) && (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'PENDING')) {
           removePurgedId(id);
         }
       }
 
       const purgedSet = getEffectivePurgedSet();
       const purgedInFs = Array.from(fsMap.entries())
-        .filter(([id, ord]) =>
-          ord.paymentStatus === 'PAID' ? authoritativeCloudPurges.has(id) : purgedSet.has(id)
-        )
+        .filter(([id]) => authoritativeCloudPurges.has(id))
         .map(([id]) => id);
       if (purgedInFs.length > 0) {
         for (const id of purgedInFs) fsMap.delete(id);
         void fsMarkOrdersDeleted(purgedInFs).catch(() => {});
       }
 
-      const cleanCloudOrders = Array.from(fsMap.values()).filter(o =>
-        o.paymentStatus === 'PAID' ? !authoritativeCloudPurges.has(o.id) : !purgedSet.has(o.id)
-      );
+      const cleanCloudOrders = Array.from(fsMap.values()).filter(o => !authoritativeCloudPurges.has(o.id));
       const { merged } = mergeAuthoritativeOrders(
         cleanCloudOrders,
         ordersRef.current,
@@ -781,24 +858,27 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       err => {
         console.warn('Firestore deleted-orders listener notice:', err);
+        setFirebaseSyncError(formatFirestoreDiagnostic(err));
       }
     );
 
     const unsubOrders = fsWatchAllOrders(
       (cloudOrders, fsMap) => {
         hasLoadedCloudOrdersRef.current = true;
+        setFirebaseSyncError(null);
+        setUnauthorizedDomainHost(null);
         const authoritativeCloudPurges = new Set([
           ...cloudDeletedIdsRef.current,
           ...localDeletedIdsRef.current,
         ]);
         for (const ord of cloudOrders) {
-          if (ord.paymentStatus === 'PAID' && !authoritativeCloudPurges.has(ord.id)) {
+          if (!authoritativeCloudPurges.has(ord.id) && (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'PENDING')) {
             removePurgedId(ord.id);
           }
         }
         const purgedSet = getEffectivePurgedSet();
         const purgedInCloud = cloudOrders
-          .filter(o => (o.paymentStatus === 'PAID' ? authoritativeCloudPurges.has(o.id) : purgedSet.has(o.id)))
+          .filter(o => authoritativeCloudPurges.has(o.id))
           .map(o => o.id);
         if (purgedInCloud.length > 0) {
           for (const id of purgedInCloud) fsMap.delete(id);
@@ -806,9 +886,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         firestoreMapRef.current = fsMap;
 
-        const cleanCloudOrders = cloudOrders.filter(o =>
-          o.paymentStatus === 'PAID' ? !authoritativeCloudPurges.has(o.id) : !purgedSet.has(o.id)
-        );
+        const cleanCloudOrders = cloudOrders.filter(o => !authoritativeCloudPurges.has(o.id));
         const { merged } = mergeAuthoritativeOrders(
           cleanCloudOrders,
           ordersRef.current,
@@ -821,6 +899,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       },
       err => {
         console.warn('Firestore listener notice:', err);
+        setFirebaseSyncError(formatFirestoreDiagnostic(err));
       }
     );
 
@@ -828,7 +907,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubDeleted();
       unsubOrders();
     };
-  }, [isFirebaseAuthReady, isCloudSyncActive, getEffectivePurgedSet, syncPurgedOrdersWithBackend]);
+  }, [isFirebaseAuthReady, isCloudSyncActive, getEffectivePurgedSet, syncPurgedOrdersWithBackend, formatFirestoreDiagnostic]);
 
   const analytics = useMemo(() => computeClientAnalytics(orders), [orders]);
 
@@ -1052,7 +1131,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOrders(merged);
   }, []);
 
-  const fetchFounderOrders = useCallback(async (founderAuth: FounderAuthHeaders, forceFirestoreRefresh = false): Promise<{ ok: boolean; error?: string; unauthorized?: boolean }> => {
+  const fetchFounderOrders = useCallback(async (founderAuth: FounderAuthHeaders, forceFirestoreRefresh = false): Promise<{ ok: boolean; error?: string; unauthorized?: boolean; revoked?: boolean }> => {
     lastFounderCredsRef.current = founderAuth;
     try {
       const res = await fetch('/api/orders', {
@@ -1073,6 +1152,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return {
           ok: false,
           unauthorized: res.status === 401 || res.status === 403,
+          revoked: Boolean(data.revoked),
           error: typeof data.error === 'string' ? data.error : 'Failed to fetch live orders.',
         };
       }
@@ -1114,9 +1194,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         if (isCloudSyncActiveRef.current) {
           if (forceFirestoreRefresh || firestoreMapRef.current.size === 0) {
-            const fetched = await fsFetchAllOrdersOnce().catch(() => null);
-            if (fetched) {
+            try {
+              const fetched = await fsFetchAllOrdersOnce();
               firestoreMapRef.current = fetched.firestoreMap;
+              setFirebaseSyncError(null);
+            } catch (fsErr) {
+              setFirebaseSyncError(formatFirestoreDiagnostic(fsErr));
             }
           }
           const authoritativeCloudPurges = new Set([
@@ -1124,23 +1207,21 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ...localDeletedIdsRef.current,
           ]);
           for (const [id, ord] of firestoreMapRef.current.entries()) {
-            if (ord.paymentStatus === 'PAID' && !authoritativeCloudPurges.has(id)) {
+            if (!authoritativeCloudPurges.has(id) && (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'PENDING')) {
               removePurgedId(id);
               purgedSet.delete(id);
             }
           }
           const purgedInFs = Array.from(firestoreMapRef.current.entries())
-            .filter(([id, ord]) =>
-              ord.paymentStatus === 'PAID' ? authoritativeCloudPurges.has(id) : purgedSet.has(id)
-            )
+            .filter(([id]) => authoritativeCloudPurges.has(id))
             .map(([id]) => id);
           if (purgedInFs.length > 0) {
             for (const id of purgedInFs) firestoreMapRef.current.delete(id);
             void fsMarkOrdersDeleted(purgedInFs).catch(() => {});
           }
 
-          const fsOrders = Array.from(firestoreMapRef.current.values()).filter(o =>
-            o.paymentStatus === 'PAID' ? !authoritativeCloudPurges.has(o.id) : !purgedSet.has(o.id)
+          const fsOrders = Array.from(firestoreMapRef.current.values()).filter(
+            o => !authoritativeCloudPurges.has(o.id)
           );
           const { merged } = mergeAuthoritativeOrders(
             [...fsOrders, ...serverOrders],
@@ -1504,9 +1585,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...ordersRef.current.map(o => o.id),
         ...Array.from(firestoreMapRef.current.keys()),
       ]);
-      let candidateOrderId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      let candidateOrderId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
       for (let attempt = 0; attempt < 25 && existingIds.has(candidateOrderId); attempt++) {
-        candidateOrderId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+        candidateOrderId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
       }
 
       const newOrder: Order = {
@@ -1803,24 +1884,61 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       paidCount: number;
       pendingCount: number;
       message: string;
+      unauthorizedDomainHost?: string;
+      redirecting?: boolean;
     }> => {
       try {
+        setFirebaseSyncError(null);
+        setUnauthorizedDomainHost(null);
         let user = auth.currentUser;
         if (!user || !isAuthorizedFounderUser(user)) {
-          const cred = await signInWithPopup(auth, googleProvider);
-          user = cred.user;
-          setFirebaseUser(user);
+          try {
+            const cred = await signInWithPopup(auth, googleProvider);
+            user = cred.user;
+            setFirebaseUser(user);
+          } catch (popupErr) {
+            const errCode = (popupErr as { code?: string })?.code || '';
+            const rawPopupMsg = popupErr instanceof Error ? popupErr.message : String(popupErr || '');
+            const isTopLevelWindow = typeof window !== 'undefined' && window.self === window.top;
+            if (
+              isTopLevelWindow &&
+              (errCode === 'auth/popup-blocked' ||
+                errCode === 'auth/operation-not-supported-in-this-environment' ||
+                rawPopupMsg.includes('popup-blocked'))
+            ) {
+              try {
+                sessionStorage.setItem('hairology_pending_firebase_redirect_v1', '1');
+              } catch {
+                // ignore
+              }
+              await signInWithRedirect(auth, googleProvider);
+              return {
+                ok: true,
+                totalCount: ordersRef.current.length,
+                paidCount: ordersRef.current.filter(o => o.paymentStatus === 'PAID').length,
+                pendingCount: ordersRef.current.filter(
+                  o => o.paymentStatus !== 'PAID' && o.paymentStatus !== 'FAILED' && o.orderStatus !== 'PAYMENT_FAILED'
+                ).length,
+                redirecting: true,
+                message: 'Redirecting to Google Sign-In to connect Firebase...',
+              };
+            }
+            throw popupErr;
+          }
         }
 
         if (!user || !isAuthorizedFounderUser(user)) {
+          const pickedEmail = user?.email || 'that Google account';
           await signOut(auth).catch(() => {});
           setFirebaseUser(null);
+          const msg = `Google account ${pickedEmail} is not authorized. Please select your authorized founder Gmail account.`;
+          setFirebaseSyncError(msg);
           return {
             ok: false,
             totalCount: 0,
             paidCount: 0,
             pendingCount: 0,
-            message: 'Access denied. Please sign in with an authorized founder Google account.',
+            message: msg,
           };
         }
 
@@ -1848,9 +1966,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...localDeletedIdsRef.current,
           ...fsDeletedIds,
         ]);
-        // Protect every accepted (PAID) order already present in Firebase from stale local browser purges
+        // Protect every accepted (PAID) and fresh PENDING order in Firebase from stale local browser purges
         for (const ord of fsOrders) {
-          if (ord.paymentStatus === 'PAID' && !authoritativeCloudPurges.has(ord.id)) {
+          if (!authoritativeCloudPurges.has(ord.id) && (ord.paymentStatus === 'PAID' || ord.paymentStatus === 'PENDING')) {
             removePurgedId(ord.id);
           }
         }
@@ -1862,7 +1980,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ]);
 
         const purgedInCloud = fsOrders
-          .filter(o => (o.paymentStatus === 'PAID' ? authoritativeCloudPurges.has(o.id) : purgedSet.has(o.id)))
+          .filter(o => authoritativeCloudPurges.has(o.id))
           .map(o => o.id);
         if (purgedInCloud.length > 0) {
           for (const id of purgedInCloud) firestoreMap.delete(id);
@@ -1870,9 +1988,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         firestoreMapRef.current = firestoreMap;
 
-        const cleanFsOrders = fsOrders.filter(o =>
-          o.paymentStatus === 'PAID' ? !authoritativeCloudPurges.has(o.id) : !purgedSet.has(o.id)
-        );
+        const cleanFsOrders = fsOrders.filter(o => !authoritativeCloudPurges.has(o.id));
         const serverOrders =
           serverSnapshot && Array.isArray(serverSnapshot.orders)
             ? (serverSnapshot.orders as Order[]).filter(o => !purgedSet.has(o.id))
@@ -1935,6 +2051,8 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           o => o.paymentStatus !== 'PAID' && o.paymentStatus !== 'FAILED' && o.orderStatus !== 'PAYMENT_FAILED'
         ).length;
 
+        setFirebaseSyncError(null);
+        setUnauthorizedDomainHost(null);
         return {
           ok: true,
           totalCount: ordersRef.current.length,
@@ -1945,13 +2063,30 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch (err) {
         console.error('Firebase connect/retrieve error:', err);
         const rawMsg = err instanceof Error ? err.message : 'Unable to connect to Firebase.';
+        const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+        if (rawMsg.includes('unauthorized-domain')) {
+          setUnauthorizedDomainHost(currentHost);
+          const domainMsg = `Add "${currentHost}" to Firebase Authentication -> Authorized domains so Firebase can connect on your live site.`;
+          setFirebaseSyncError(domainMsg);
+          return {
+            ok: false,
+            totalCount: 0,
+            paidCount: 0,
+            pendingCount: 0,
+            unauthorizedDomainHost: currentHost,
+            message: domainMsg,
+          };
+        }
         const friendlyMsg = rawMsg.includes('popup-blocked')
-          ? 'Pop-up was blocked by browser. Please allow pop-ups for this site and tap Connect Firebase again.'
+          ? 'Pop-up was blocked by your browser. Allow pop-ups for this site and tap Connect Firebase again.'
           : rawMsg.includes('popup-closed-by-user') || rawMsg.includes('cancelled-popup-request')
             ? 'Google Sign-In window was closed before completing login. Please try again.'
-            : rawMsg.includes('unauthorized-domain')
-              ? 'This preview domain is not yet in Firebase Authorized Domains. Use the live shared app URL or add this host in Firebase Authentication settings.'
-              : `Unable to retrieve orders from Firebase right now (${rawMsg}). Please try again.`;
+            : rawMsg.includes('Quota exceeded')
+              ? formatFirestoreDiagnostic(err)
+              : rawMsg.toLowerCase().includes('permission-denied') || rawMsg.toLowerCase().includes('missing or insufficient permissions')
+                ? 'Firebase denied permission for this Google account. Sign in with your authorized founder Gmail account.'
+                : `Unable to retrieve orders from Firebase right now (${rawMsg}). Please try again.`;
+        setFirebaseSyncError(friendlyMsg);
         return {
           ok: false,
           totalCount: 0,
@@ -1961,7 +2096,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
     },
-    []
+    [formatFirestoreDiagnostic]
   );
 
   const disconnectFirebase = useCallback(async () => {
@@ -1971,6 +2106,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // ignore
     }
     setFirebaseUser(null);
+    setFirebaseSyncError(null);
     firestoreMapRef.current = new Map();
   }, []);
 
@@ -2029,6 +2165,9 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         founderClearUnpaidOrders,
         isFirebaseConnected: isCloudSyncActive,
         firebaseUserEmail: firebaseUser?.email || null,
+        firebaseSyncError,
+        unauthorizedDomainHost,
+        firebaseAuthSettingsUrl,
         connectAndRetrieveFromFirebase,
         disconnectFirebase,
         setFounderUnlocked: setIsFounderUnlocked,

@@ -31,7 +31,9 @@ import {
   QrCode,
   Check,
   Cloud,
-  CloudOff
+  CloudOff,
+  Copy,
+  ExternalLink
 } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { ADMIN_PHONE, PRODUCTS, USER_UPI_ID } from '../data/products';
@@ -117,6 +119,9 @@ export const AdminDispatchModal: React.FC = () => {
     founderClearUnpaidOrders,
     isFirebaseConnected,
     firebaseUserEmail,
+    firebaseSyncError,
+    unauthorizedDomainHost,
+    firebaseAuthSettingsUrl,
     connectAndRetrieveFromFirebase,
     disconnectFirebase,
     setFounderUnlocked
@@ -164,6 +169,7 @@ export const AdminDispatchModal: React.FC = () => {
   const [isClearingUnpaid, setIsClearingUnpaid] = useState(false);
   const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
   const [firebaseStatusMsg, setFirebaseStatusMsg] = useState<string | null>(null);
+  const [copiedDomainHost, setCopiedDomainHost] = useState(false);
   const [justVerifiedOrderId, setJustVerifiedOrderId] = useState<string | null>(null);
   const [whatsappPromptDoneIds, setWhatsappPromptDoneIds] = useState<string[]>(() =>
     readWhatsappPromptDoneIds()
@@ -222,18 +228,26 @@ export const AdminDispatchModal: React.FC = () => {
     if (!isAdminOpen || !isAuthenticated || !savedCreds) return;
     consecutiveUnauthorizedRef.current = 0;
 
-    const handleSyncResult = (res: { ok: boolean; error?: string; unauthorized?: boolean }) => {
+    const handleSyncResult = (res: { ok: boolean; error?: string; unauthorized?: boolean; revoked?: boolean }) => {
       if (res.unauthorized) {
         consecutiveUnauthorizedRef.current += 1;
-        // Require 2 consecutive genuine server 401/403 responses so a single proxy/cold-start hiccup never kicks the founder out
-        if (consecutiveUnauthorizedRef.current < 2) {
+        // Immediately enforce server-side session revocation; otherwise require 2 consecutive 401/403s for transient resilience
+        if (!res.revoked && consecutiveUnauthorizedRef.current < 2) {
           setApiLoadError('Re-verifying secure session...');
           return;
         }
+        if (res.revoked) {
+          void disconnectFirebase();
+        }
+        setFounderUnlocked(false);
         setSavedCreds(null);
         setIsAuthenticated(false);
         setCodeInput('');
-        if (savedCreds.email) {
+        if (res.revoked) {
+          setVerifiedEmail('');
+          setAuthStep('email');
+          setEmailError(res.error || 'All sessions have been logged out. Please sign in again.');
+        } else if (savedCreds.email) {
           setVerifiedEmail(savedCreds.email);
           setAuthStep('code');
           setCodeError(res.error || 'Session expired — please re-enter your private code.');
@@ -572,6 +586,34 @@ export const AdminDispatchModal: React.FC = () => {
   const handleLockAndClose = () => {
     handleLockSession();
     closeAdmin();
+  };
+
+  const handleLogoutAllDevices = async () => {
+    if (justVerifiedOrderId) {
+      markWhatsappPromptDone(justVerifiedOrderId);
+    }
+    if (savedCreds?.token) {
+      await fetch('/api/founder/logout-all', {
+        method: 'POST',
+        headers: {
+          'x-founder-token': savedCreds.token,
+          'x-founder-email': savedCreds.email,
+        },
+      }).catch(() => {});
+    }
+    scrubLegacyCredentialStorage();
+    await disconnectFirebase();
+    setFounderUnlocked(false);
+    setSavedCreds(null);
+    setIsAuthenticated(false);
+    setAuthStep('email');
+    setEmailInput('');
+    setVerifiedEmail('');
+    setCodeInput('');
+    setSetupCodeInput('');
+    setConfirmSetupCodeInput('');
+    setCodeError(null);
+    setEmailError('All active sessions across every device have been logged out. Sign in again to continue.');
   };
 
   const handleSaveNewCode = async (e: React.FormEvent) => {
@@ -1335,6 +1377,16 @@ export const AdminDispatchModal: React.FC = () => {
 
             <button
               type="button"
+              onClick={handleLogoutAllDevices}
+              className="px-2.5 py-1.5 bg-red-950/60 hover:bg-red-900/80 text-red-200 text-[11px] font-semibold rounded-lg border border-red-500/40 transition-colors cursor-pointer hidden sm:flex items-center gap-1.5"
+              title="Log Out Every Device & Revoke All Active Sessions"
+            >
+              <ShieldAlert className="w-3 h-3" />
+              <span>Log Out All</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleLockSession}
               className="px-2.5 py-1.5 bg-red-950/40 hover:bg-red-900/60 text-red-300 text-[11px] font-semibold rounded-lg border border-red-500/30 transition-colors cursor-pointer flex items-center gap-1.5"
               title="Lock Admin Session Immediately"
@@ -1646,43 +1698,83 @@ export const AdminDispatchModal: React.FC = () => {
 
             {/* FIREBASE CLOUD SYNC & ORDER RETRIEVAL BAR */}
             {!isFirebaseConnected ? (
-              <div className="p-3.5 bg-[#23201D] rounded-2xl border border-[#C5A880]/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                <div className="flex items-start gap-2.5">
-                  <div className="w-8 h-8 rounded-xl bg-[#C5A880]/15 text-[#C5A880] flex items-center justify-center shrink-0 mt-0.5">
-                    <Cloud className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <div className="font-bold text-white flex items-center gap-2 flex-wrap">
-                      <span>Sync Latest Cloud Orders (Accepted Orders Protected)</span>
+              <div className="p-3.5 bg-[#23201D] rounded-2xl border border-[#C5A880]/40 space-y-3 text-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-[#C5A880]/15 text-[#C5A880] flex items-center justify-center shrink-0 mt-0.5">
+                      <Cloud className="w-4 h-4" />
                     </div>
-                    <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
-                      Connect your authorized founder Google account to pull every new &amp; live order from Firebase Cloud. Orders you already accepted are strictly preserved and never overwritten.
-                    </p>
-                    {firebaseStatusMsg && (
-                      <div className="text-[11px] text-amber-300 mt-1 font-medium">
-                        {firebaseStatusMsg}
+                    <div>
+                      <div className="font-bold text-white flex items-center gap-2 flex-wrap">
+                        <span>Sync Latest Cloud Orders (Accepted Orders Protected)</span>
                       </div>
-                    )}
+                      <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
+                        Connect your authorized founder Google account to pull every new &amp; live order from Firebase Cloud. Orders you already accepted are strictly preserved and never overwritten.
+                      </p>
+                      {(firebaseStatusMsg || firebaseSyncError) && !unauthorizedDomainHost && (
+                        <div className="text-[11px] text-amber-300 mt-1.5 font-medium break-words">
+                          {firebaseStatusMsg || firebaseSyncError}
+                        </div>
+                      )}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={handleConnectAndRetrieveFirebase}
+                    disabled={isConnectingFirebase}
+                    className="px-4 py-2 bg-[#C5A880] hover:bg-[#d4b993] text-[#121110] font-bold rounded-xl text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 shrink-0 disabled:opacity-60"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>
+                      {isConnectingFirebase
+                        ? 'Updating Orders...'
+                        : 'Connect Firebase & Update Orders'}
+                    </span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleConnectAndRetrieveFirebase}
-                  disabled={isConnectingFirebase}
-                  className="px-4 py-2 bg-[#C5A880] hover:bg-[#d4b993] text-[#121110] font-bold rounded-xl text-xs transition-colors cursor-pointer flex items-center justify-center gap-2 shrink-0 disabled:opacity-60"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  <span>
-                    {isConnectingFirebase
-                      ? 'Updating Orders...'
-                      : 'Connect Firebase & Update Orders'}
-                  </span>
-                </button>
+
+                {unauthorizedDomainHost && (
+                  <div className="p-3 rounded-xl bg-amber-950/55 border border-amber-500/45 space-y-2.5 text-[11px] text-amber-100">
+                    <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      <span>One-Time Step Needed for Your Live Domain</span>
+                    </div>
+                    <p className="text-amber-100/90 leading-relaxed">
+                      Firebase blocks Google Sign-In on new domains until you allowlist this domain once. Copy the domain below, open Firebase Authorized Domains, click <strong>Add domain</strong>, paste &amp; save, then tap <strong>Connect Firebase &amp; Update Orders</strong> again.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code className="px-2.5 py-1.5 rounded-lg bg-[#121110] border border-amber-500/40 font-mono text-amber-200 select-all">
+                        {unauthorizedDomainHost}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(unauthorizedDomainHost).catch(() => {});
+                          setCopiedDomainHost(true);
+                          setTimeout(() => setCopiedDomainHost(false), 2500);
+                        }}
+                        className="px-2.5 py-1.5 bg-[#121110] hover:bg-[#2A2622] text-amber-200 border border-amber-500/40 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        {copiedDomainHost ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                        <span>{copiedDomainHost ? 'Copied!' : 'Copy Domain'}</span>
+                      </button>
+                      <a
+                        href={firebaseAuthSettingsUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-[#121110] rounded-lg font-bold flex items-center gap-1.5"
+                      >
+                        <span>Open Firebase Authorized Domains</span>
+                        <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="p-3 bg-emerald-950/35 rounded-2xl border border-emerald-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
                 <div className="flex items-center gap-2.5">
-                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span className={`w-2 h-2 rounded-full shrink-0 ${firebaseSyncError ? 'bg-amber-400' : 'bg-emerald-400 animate-pulse'}`} />
                   <Cloud className="w-4 h-4 text-emerald-300 shrink-0" />
                   <div>
                     <span className="font-bold text-emerald-200">
@@ -1691,8 +1783,12 @@ export const AdminDispatchModal: React.FC = () => {
                     <span className="text-emerald-300/80 ml-2 text-[11px]">
                       • Live Sync Active Across Every Founder Panel
                     </span>
-                    {firebaseStatusMsg && (
-                      <div className="text-[11px] text-emerald-300 mt-0.5">{firebaseStatusMsg}</div>
+                    {firebaseSyncError ? (
+                      <div className="text-[11px] text-amber-300 mt-0.5 break-words">{firebaseSyncError}</div>
+                    ) : (
+                      firebaseStatusMsg && (
+                        <div className="text-[11px] text-emerald-300 mt-0.5">{firebaseStatusMsg}</div>
+                      )
                     )}
                   </div>
                 </div>

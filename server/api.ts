@@ -45,12 +45,14 @@ const WEAK_COMMON_CODES = new Set([
   'default123',
 ]);
 const SESSION_TOKEN_TTL_MS = 2 * 60 * 60 * 1000;
+const MIN_FOUNDER_TOKEN_VERSION = 3;
+const SESSION_KEY_EPOCH = 'v3-revoked-2026-12-11';
 const RUNTIME_FALLBACK_SESSION_KEY = crypto.randomBytes(32).toString('hex');
 
 function getSessionSigningKey(): string {
   const explicitSecret = process.env.FOUNDER_SESSION_SECRET?.trim();
   if (explicitSecret && explicitSecret.length >= 16) {
-    return crypto.createHash('sha256').update(`hairology:session:v2:${explicitSecret}`).digest('hex');
+    return crypto.createHash('sha256').update(`hairology:session:${SESSION_KEY_EPOCH}:${explicitSecret}`).digest('hex');
   }
   const serverSecretMaterial = [
     process.env.FOUNDER_ACCESS_CODE?.trim(),
@@ -63,7 +65,7 @@ function getSessionSigningKey(): string {
   if (serverSecretMaterial) {
     return crypto
       .createHash('sha256')
-      .update(`hairology:derived-session:v2:${serverSecretMaterial}`)
+      .update(`hairology:derived-session:${SESSION_KEY_EPOCH}:${serverSecretMaterial}`)
       .digest('hex');
   }
   // Serverless multi-instance consistency (Vercel / Cloud Run when no custom secrets are configured yet):
@@ -89,7 +91,7 @@ function getSessionSigningKey(): string {
         : FALLBACK_FOUNDER_CODE_HASH;
     return crypto
       .createHash('sha256')
-      .update(`hairology:platform-session:v2:${platformMaterial}:${verifierMaterial}`)
+      .update(`hairology:platform-session:${SESSION_KEY_EPOCH}:${platformMaterial}:${verifierMaterial}`)
       .digest('hex');
   }
   return RUNTIME_FALLBACK_SESSION_KEY;
@@ -487,10 +489,11 @@ function getAuthConfigurationState(): {
     typeof cfg.accessCodeHash === 'string' && cfg.accessCodeHash.includes(':')
       ? cfg.accessCodeHash
       : null;
-  const tokenVersion =
+  const storedVersion =
     typeof cfg.tokenVersion === 'number' && Number.isFinite(cfg.tokenVersion) && cfg.tokenVersion >= 1
       ? cfg.tokenVersion
-      : 1;
+      : MIN_FOUNDER_TOKEN_VERSION;
+  const tokenVersion = Math.max(MIN_FOUNDER_TOKEN_VERSION, storedVersion);
   return {
     envCode,
     accessCodeHash,
@@ -955,7 +958,8 @@ function requireFounderAuth(req: Request, res: Response, next: NextFunction): vo
   const verified = verifyFounderToken(token);
   if (!verified) {
     res.status(401).json({
-      error: 'Session expired or revoked. Please sign in again with your private founder security code.',
+      revoked: true,
+      error: 'Session expired or revoked. All previous sessions have been logged out — please sign in again.',
     });
     return;
   }
@@ -1192,6 +1196,22 @@ export function attachApiRoutes(app: express.Express): void {
     res.json({ success: true });
   });
 
+  // Immediately revoke EVERY active Founder Panel session across all devices & browsers
+  app.post('/api/founder/logout-all', requireFounderAuth, (req, res) => {
+    const activeToken = (req as Request & { founderToken?: string }).founderToken || '';
+    if (activeToken) {
+      revokedTokenDigests.add(hashTokenDigest(activeToken));
+    }
+    const authState = getAuthConfigurationState();
+    const nextVersion = authState.tokenVersion + 1;
+    writeFounderConfig({
+      tokenVersion: nextVersion,
+      sessionHashes: [],
+    });
+    authAttempts.clear();
+    res.json({ success: true, tokenVersion: nextVersion });
+  });
+
   app.post('/api/founder/change-code', requireFounderAuth, (req, res) => {
     const authState = getAuthConfigurationState();
     const newCode = typeof req.body?.newCode === 'string' ? req.body.newCode.trim() : '';
@@ -1320,9 +1340,9 @@ export function attachApiRoutes(app: express.Express): void {
 
       const activeCfg = getActivePaymentConfig();
       const existingIds = new Set(orders.map(o => o.id));
-      let orderId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      let orderId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
       for (let attempt = 0; attempt < 25 && existingIds.has(orderId); attempt++) {
-        orderId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+        orderId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
       }
       removePurgedOrderId(orderId);
       const newOrder: Order = {
@@ -1570,9 +1590,9 @@ export function attachApiRoutes(app: express.Express): void {
       }
       const currentOrdersList = readOrders();
       const existingOrderIds = new Set(currentOrdersList.map(o => o.id));
-      let generatedId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+      let generatedId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
       for (let attempt = 0; attempt < 25 && existingOrderIds.has(generatedId); attempt++) {
-        generatedId = `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+        generatedId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
       }
       const orderId = orderInput.id || generatedId;
       removePurgedOrderId(orderId);
@@ -1779,7 +1799,7 @@ export function attachApiRoutes(app: express.Express): void {
 
       let orderId = String(req.body?.orderId || '').trim();
       if (!orderId && text) {
-        const ordMatch = text.match(/\b(HR-2026-\d{4})\b/i);
+        const ordMatch = text.match(/\b(HR-2026-\d{4,6})\b/i);
         if (ordMatch) orderId = ordMatch[1].toUpperCase();
       }
 

@@ -283,6 +283,33 @@ export const FastCheckoutModal: React.FC = () => {
     };
   }, [isCheckoutOpen, checkoutStep, pendingOrder, completedOrder, orders, upsertOrder]);
 
+  // Background retry: if the initial Firestore create timed out or hit a transient network hiccup,
+  // keep retrying cleanly while customer is on Step 2 so the order always reaches Firebase Cloud.
+  useEffect(() => {
+    if (!isCheckoutOpen || checkoutStep !== 2 || !pendingOrder?.id || completedOrder) return;
+    if (fsCreatedOrderIdsRef.current.has(pendingOrder.id)) return;
+    let cancelled = false;
+    let attempt = 0;
+    const retrySave = async () => {
+      while (!cancelled && attempt < 3 && !fsCreatedOrderIdsRef.current.has(pendingOrder.id)) {
+        attempt += 1;
+        await new Promise(resolve => setTimeout(resolve, attempt * 2500));
+        if (cancelled || fsCreatedOrderIdsRef.current.has(pendingOrder.id)) return;
+        try {
+          await fsCreatePendingOrder(pendingOrder);
+          fsCreatedOrderIdsRef.current.add(pendingOrder.id);
+          return;
+        } catch (err) {
+          console.warn(`Firestore pending order retry #${attempt} notice:`, err);
+        }
+      }
+    };
+    void retrySave();
+    return () => {
+      cancelled = true;
+    };
+  }, [isCheckoutOpen, checkoutStep, pendingOrder, completedOrder]);
+
   const handlePincodeChange = (val: string) => {
     const clean = val.replace(/\D/g, '').slice(0, 6);
     setPincode(clean);
@@ -354,7 +381,7 @@ export const FastCheckoutModal: React.FC = () => {
     };
 
     const buildClientFallbackOrder = (): Order => ({
-      id: `HR-2026-${Math.floor(1000 + Math.random() * 9000)}`,
+      id: `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`,
       createdAt: new Date().toISOString(),
       customerPhone: customerFormattedPhone,
       deliveryAddress: addressPayload,
@@ -424,14 +451,29 @@ export const FastCheckoutModal: React.FC = () => {
           .then(() => {
             fsCreatedOrderIdsRef.current.add(orderToCreate.id);
           })
-          .catch(err => {
+          .catch(async err => {
             fsCreatedOrderIdsRef.current.delete(orderToCreate.id);
             console.warn('Firestore pending order create notice:', err);
+            const rawErr = err instanceof Error ? err.message : String(err || '');
+            // If an order ID unexpectedly collided with an existing Firestore document, retry once with a guaranteed-fresh ID
+            if (rawErr.toLowerCase().includes('permission') || rawErr.toLowerCase().includes('already')) {
+              const freshId = `HR-2026-${Math.floor(100000 + Math.random() * 900000)}`;
+              const retryOrder: Order = { ...orderToCreate, id: freshId };
+              try {
+                await fsCreatePendingOrder(retryOrder);
+                fsCreatedOrderIdsRef.current.add(freshId);
+                createdOrder = retryOrder;
+                upsertOrder(retryOrder);
+                setPendingOrder(retryOrder);
+              } catch (retryErr) {
+                console.warn('Firestore retry with fresh ID notice:', retryErr);
+              }
+            }
           });
 
         await Promise.race([
           fsCreatePromise,
-          new Promise<void>(resolve => setTimeout(resolve, 3500))
+          new Promise<void>(resolve => setTimeout(resolve, 4000))
         ]);
       }
 
