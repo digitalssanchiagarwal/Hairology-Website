@@ -39,15 +39,27 @@ import { Order, isFromAwaitingPersistEpoch } from '../types';
 import { auth, isAuthorizedFounderUser } from '../firebase';
 import { fsGetPaymentConfig, fsSavePaymentConfig } from '../services/firestoreOrders';
 
-const AUTHORIZED_FOUNDER_EMAILS = [
-  'guddan1102@gmail.com',
-  'digitalssanchiagarwal@gmail.com',
-];
-const DEFAULT_STATIC_FOUNDER_CODE = '4448989';
-const FOUNDER_CODE_STORAGE_KEY = 'hairology_founder_access_code_v1';
-const AUTH_SESSION_KEY = 'hairology_admin_auth_v2';
-const AUTH_CREDS_KEY = 'hairology_founder_creds_v1';
 const WHATSAPP_SENT_STORAGE_KEY = 'hairology_whatsapp_prompt_done_v1';
+const LEGACY_CREDENTIAL_STORAGE_KEYS = [
+  'hairology_founder_access_code_v1',
+  'hairology_admin_auth_v2',
+  'hairology_founder_creds_v1',
+];
+
+function scrubLegacyCredentialStorage(): void {
+  for (const key of LEGACY_CREDENTIAL_STORAGE_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+    try {
+      sessionStorage.removeItem(key);
+    } catch {
+      // ignore
+    }
+  }
+}
 
 function readWhatsappPromptDoneIds(): string[] {
   try {
@@ -58,16 +70,6 @@ function readWhatsappPromptDoneIds(): string[] {
   } catch {
     return [];
   }
-}
-
-function getStoredFounderCode(): string {
-  try {
-    const saved = localStorage.getItem(FOUNDER_CODE_STORAGE_KEY);
-    if (saved && saved.trim().length >= 4) return saved.trim();
-  } catch {
-    // ignore
-  }
-  return DEFAULT_STATIC_FOUNDER_CODE;
 }
 
 function getTodayDateInputValue(): string {
@@ -118,14 +120,17 @@ export const AdminDispatchModal: React.FC = () => {
     disconnectFirebase
   } = useCart();
 
-  // Two-Step Authentication Gate State (Gmail -> Access Code)
-  // Always requires 2-step verification whenever the Founder Panel is opened
-  const [savedCreds, setSavedCreds] = useState<{ email: string; code: string } | null>(null);
+  // Two-Step Authentication Gate State (Gmail -> Server-Verified Access Code / First-Run Setup)
+  // Credentials stay strictly in React memory (never persisted in localStorage or sessionStorage)
+  const [savedCreds, setSavedCreds] = useState<{ email: string; token: string } | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(false);
-  const [authStep, setAuthStep] = useState<'email' | 'code'>('email');
+  const [authStep, setAuthStep] = useState<'email' | 'code' | 'setup'>('email');
+  const [envCodeConfigured, setEnvCodeConfigured] = useState<boolean>(false);
   const [emailInput, setEmailInput] = useState('');
   const [emailError, setEmailError] = useState<string | null>(null);
   const [codeInput, setCodeInput] = useState('');
+  const [setupCodeInput, setSetupCodeInput] = useState('');
+  const [confirmSetupCodeInput, setConfirmSetupCodeInput] = useState('');
   const [showCode, setShowCode] = useState(false);
   const [codeError, setCodeError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
@@ -205,19 +210,27 @@ export const AdminDispatchModal: React.FC = () => {
   useEffect(() => {
     if (!isAdminOpen || !isAuthenticated || !savedCreds) return;
 
+    const handleSyncResult = (res: { ok: boolean; error?: string; unauthorized?: boolean }) => {
+      if (res.unauthorized) {
+        setSavedCreds(null);
+        setIsAuthenticated(false);
+        setAuthStep('email');
+        setCodeInput('');
+        setCodeError(res.error || 'Session expired or code changed. Please sign in again.');
+        return;
+      }
+      setApiLoadError(res.ok ? null : res.error || 'Could not load orders.');
+    };
+
     setIsLoadingOrders(true);
-    fetchFounderOrders(savedCreds.email, savedCreds.code)
-      .then(res => {
-        setApiLoadError(res.ok ? null : res.error || 'Could not load orders.');
-      })
+    fetchFounderOrders(savedCreds)
+      .then(handleSyncResult)
       .finally(() => {
         setIsLoadingOrders(false);
       });
 
     const syncNow = () => {
-      void fetchFounderOrders(savedCreds.email, savedCreds.code).then(res => {
-        if (res.ok) setApiLoadError(null);
-      });
+      void fetchFounderOrders(savedCreds).then(handleSyncResult);
     };
 
     const interval = setInterval(syncNow, 2000);
@@ -280,17 +293,15 @@ export const AdminDispatchModal: React.FC = () => {
   // Reset to 2-step verification gate whenever Founder Panel is opened via URL or search
   useEffect(() => {
     const resetGate = () => {
-      try {
-        sessionStorage.removeItem(AUTH_SESSION_KEY);
-        sessionStorage.removeItem(AUTH_CREDS_KEY);
-      } catch {
-        // ignore
-      }
+      scrubLegacyCredentialStorage();
       setSavedCreds(null);
       setIsAuthenticated(false);
       setAuthStep('email');
+      setEnvCodeConfigured(false);
       setEmailInput('');
       setCodeInput('');
+      setSetupCodeInput('');
+      setConfirmSetupCodeInput('');
       setEmailError(null);
       setCodeError(null);
       setOrderSearchQuery('');
@@ -319,41 +330,76 @@ export const AdminDispatchModal: React.FC = () => {
     }
     setIsAuthenticating(true);
     try {
-      let handledByServer = false;
-      try {
-        const res = await fetch('/api/founder/verify-email', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: normalized })
-        });
-        const data = await tryParseJson(res);
-        if (data !== null) {
-          handledByServer = true;
-          if (res.ok && data.valid) {
-            setEmailError(null);
-            setCodeError(null);
-            setAuthStep('code');
-          } else {
-            setEmailError(
-              typeof data.error === 'string'
-                ? data.error
-                : 'Access denied. This Gmail address is not authorized for this panel.'
-            );
-          }
-        }
-      } catch {
-        // Static / Vercel hosting fallback
+      const res = await fetch('/api/founder/verify-email', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: normalized })
+      });
+      const data = await tryParseJson(res);
+      if (data !== null && res.ok && data.valid) {
+        setEmailError(null);
+        setCodeError(null);
+        setCodeInput('');
+        setSetupCodeInput('');
+        setConfirmSetupCodeInput('');
+        setEnvCodeConfigured(Boolean(data.envConfigured));
+        setAuthStep(data.setupRequired ? 'setup' : 'code');
+      } else {
+        setEmailError(
+          typeof data?.error === 'string'
+            ? data.error
+            : 'Access denied. This Gmail address is not authorized for this panel.'
+        );
       }
+    } catch {
+      setEmailError('Unable to reach security verification server. Please refresh and try again.');
+    } finally {
+      setIsAuthenticating(false);
+    }
+  };
 
-      if (!handledByServer) {
-        if (AUTHORIZED_FOUNDER_EMAILS.includes(normalized)) {
-          setEmailError(null);
-          setCodeError(null);
-          setAuthStep('code');
-        } else {
-          setEmailError('This Gmail address is not authorized for this panel.');
-        }
+  const handleSetupFirstCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanEmail = emailInput.trim().toLowerCase();
+    const cleanNew = setupCodeInput.trim();
+    const cleanConfirm = confirmSetupCodeInput.trim();
+
+    if (cleanNew.length < 6) {
+      setCodeError('New security code must be at least 6 characters long.');
+      return;
+    }
+    if (cleanNew !== cleanConfirm) {
+      setCodeError('Both security code fields must match exactly.');
+      return;
+    }
+
+    setIsAuthenticating(true);
+    try {
+      const res = await fetch('/api/founder/setup-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, newCode: cleanNew }),
+      });
+      const data = await tryParseJson(res);
+      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string') {
+        const creds = { email: cleanEmail, token: data.token };
+        setSavedCreds(creds);
+        setEnvCodeConfigured(Boolean(data.envConfigured));
+        setIsAuthenticated(true);
+        setCodeError(null);
+        setSetupCodeInput('');
+        setConfirmSetupCodeInput('');
+        await fetchFounderOrders(creds);
+        showToast('New private security code activated! Old code permanently blocked.', 5000);
+      } else {
+        setCodeError(
+          typeof data?.error === 'string'
+            ? data.error
+            : 'Unable to save new security code. Please choose a stronger code.'
+        );
       }
+    } catch {
+      setCodeError('Unable to reach security server. Please check connection and try again.');
     } finally {
       setIsAuthenticating(false);
     }
@@ -369,50 +415,33 @@ export const AdminDispatchModal: React.FC = () => {
     }
     setIsAuthenticating(true);
     try {
-      let handledByServer = false;
-      let authenticated = false;
-
-      try {
-        const res = await fetch('/api/founder/login', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email: cleanEmail, code: cleanCode })
-        });
-        const data = await tryParseJson(res);
-        if (data !== null) {
-          handledByServer = true;
-          if (res.ok && data.authenticated) {
-            authenticated = true;
-          } else {
-            setCodeError(
-              typeof data.error === 'string'
-                ? data.error
-                : 'Incorrect security code. Please check and try again.'
-            );
-          }
-        }
-      } catch {
-        // Static / Vercel hosting fallback
-      }
-
-      if (!handledByServer) {
-        if (AUTHORIZED_FOUNDER_EMAILS.includes(cleanEmail) && cleanCode === getStoredFounderCode()) {
-          authenticated = true;
-        } else {
-          setCodeError('Incorrect security code. Please check and try again.');
-        }
-      }
-
-      if (authenticated) {
-        const creds = { email: cleanEmail, code: cleanCode };
-        sessionStorage.setItem(AUTH_SESSION_KEY, 'true');
-        sessionStorage.setItem(AUTH_CREDS_KEY, JSON.stringify(creds));
+      const res = await fetch('/api/founder/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, code: cleanCode })
+      });
+      const data = await tryParseJson(res);
+      if (data !== null && res.ok && data.authenticated && typeof data.token === 'string') {
+        const creds = { email: cleanEmail, token: data.token };
         setSavedCreds(creds);
+        setEnvCodeConfigured(Boolean(data.envConfigured));
         setIsAuthenticated(true);
         setCodeError(null);
         setCodeInput('');
-        await fetchFounderOrders(creds.email, creds.code);
+        await fetchFounderOrders(creds);
+      } else if (data?.setupRequired) {
+        setCodeError(null);
+        setCodeInput('');
+        setAuthStep('setup');
+      } else {
+        setCodeError(
+          typeof data?.error === 'string'
+            ? data.error
+            : 'Incorrect security code. Please check and try again.'
+        );
       }
+    } catch {
+      setCodeError('Unable to reach security server. Please try again.');
     } finally {
       setIsAuthenticating(false);
     }
@@ -422,17 +451,14 @@ export const AdminDispatchModal: React.FC = () => {
     if (justVerifiedOrderId) {
       markWhatsappPromptDone(justVerifiedOrderId);
     }
-    try {
-      sessionStorage.removeItem(AUTH_SESSION_KEY);
-      sessionStorage.removeItem(AUTH_CREDS_KEY);
-    } catch {
-      // ignore
-    }
+    scrubLegacyCredentialStorage();
     setSavedCreds(null);
     setIsAuthenticated(false);
     setAuthStep('email');
     setEmailInput('');
     setCodeInput('');
+    setSetupCodeInput('');
+    setConfirmSetupCodeInput('');
     setEmailError(null);
     setCodeError(null);
   };
@@ -446,62 +472,49 @@ export const AdminDispatchModal: React.FC = () => {
     e.preventDefault();
     if (!savedCreds) return;
     const trimmed = newCode.trim();
-    if (trimmed.length < 4) {
-      setCodeChangeMsg('Access code must be at least 4 characters');
+    if (trimmed.length < 6) {
+      setCodeChangeMsg('New access code must be at least 6 characters.');
       return;
     }
     try {
-      let handledByServer = false;
-      let updated = false;
-      try {
-        const res = await fetch('/api/founder/change-code', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-founder-email': savedCreds.email,
-            'x-founder-code': savedCreds.code
-          },
-          body: JSON.stringify({ newCode: trimmed })
-        });
-        const data = await tryParseJson(res);
-        if (data !== null) {
-          handledByServer = true;
-          if (res.ok) {
-            updated = true;
-          } else {
-            setCodeChangeMsg(typeof data.error === 'string' ? data.error : 'Could not update code');
-          }
+      const res = await fetch('/api/founder/change-code', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${savedCreds.token}`,
+          'x-founder-email': savedCreds.email,
+        },
+        body: JSON.stringify({ newCode: trimmed })
+      });
+      const data = await tryParseJson(res);
+      if (data !== null && res.ok) {
+        if (typeof data.token === 'string') {
+          setSavedCreds({ ...savedCreds, token: data.token });
         }
-      } catch {
-        // Static / Vercel hosting fallback
-      }
-
-      if (!handledByServer) {
-        localStorage.setItem(FOUNDER_CODE_STORAGE_KEY, trimmed);
-        updated = true;
-      }
-
-      if (updated) {
-        const nextCreds = { ...savedCreds, code: trimmed };
-        sessionStorage.setItem(AUTH_CREDS_KEY, JSON.stringify(nextCreds));
-        setSavedCreds(nextCreds);
-        setCodeChangeMsg('Access code updated successfully!');
+        setCodeChangeMsg('Code updated & all other sessions signed out!');
         setTimeout(() => {
           setCodeChangeMsg(null);
           setShowChangeCode(false);
           setNewCode('');
-        }, 1500);
+        }, 1800);
+      } else {
+        setCodeChangeMsg(typeof data?.error === 'string' ? data.error : 'Could not update code.');
       }
     } catch {
-      setCodeChangeMsg('Unable to update access code');
+      setCodeChangeMsg('Unable to reach server to update access code.');
     }
   };
 
   const handleRefreshLiveOrders = async () => {
     if (!savedCreds) return;
     setIsLoadingOrders(true);
-    const res = await fetchFounderOrders(savedCreds.email, savedCreds.code, true);
+    const res = await fetchFounderOrders(savedCreds, true);
     setIsLoadingOrders(false);
+    if (res.unauthorized) {
+      handleLockSession();
+      setCodeError(res.error || 'Session expired. Please sign in again.');
+      return;
+    }
     if (res.ok) {
       setApiLoadError(null);
       showToast('Live orders & sales analytics refreshed!');
@@ -682,8 +695,8 @@ export const AdminDispatchModal: React.FC = () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'Authorization': `Bearer ${savedCreds.token}`,
             'x-founder-email': savedCreds.email,
-            'x-founder-code': savedCreds.code,
           },
           body: JSON.stringify({
             upiId: cleanUpiId,
@@ -820,7 +833,9 @@ export const AdminDispatchModal: React.FC = () => {
               <p className="text-xs text-[#8A7463] mt-1.5 leading-relaxed max-w-xs mx-auto">
                 {authStep === 'email'
                   ? 'Sign in with your authorized founder Gmail address to continue.'
-                  : 'Gmail verified. Enter your private security access code to view orders & analytics.'}
+                  : authStep === 'setup'
+                    ? 'The old code has been disabled. Create your brand-new private security code to lock this panel.'
+                    : 'Gmail verified. Enter your private security access code to view orders & analytics.'}
               </p>
             </div>
 
@@ -830,15 +845,15 @@ export const AdminDispatchModal: React.FC = () => {
                   ? 'bg-[#C5A880]/20 border-[#C5A880] text-[#C5A880] font-bold'
                   : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300 font-bold'
               }`}>
-                1. Gmail {authStep === 'code' && '✓'}
+                1. Gmail {authStep !== 'email' && '✓'}
               </span>
               <span className="text-[#8A7463]">→</span>
               <span className={`px-2.5 py-1 rounded-full border ${
-                authStep === 'code'
+                authStep !== 'email'
                   ? 'bg-[#C5A880]/20 border-[#C5A880] text-[#C5A880] font-bold'
                   : 'bg-[#121110] border-white/10 text-[#8A7463]'
               }`}>
-                2. Access Code
+                {authStep === 'setup' ? '2. New Private Code' : '2. Access Code'}
               </span>
             </div>
 
@@ -879,6 +894,84 @@ export const AdminDispatchModal: React.FC = () => {
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </form>
+            ) : authStep === 'setup' ? (
+              <form onSubmit={handleSetupFirstCode} className="space-y-3.5 pt-1 text-left">
+                <div className="px-3.5 py-2 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
+                  <span className="flex items-center gap-2 text-emerald-300 font-mono truncate">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">{emailInput.trim().toLowerCase()}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthStep('email');
+                      setSetupCodeInput('');
+                      setConfirmSetupCodeInput('');
+                      setCodeError(null);
+                    }}
+                    className="text-[11px] text-[#C5A880] hover:underline font-semibold shrink-0 ml-2 flex items-center gap-1 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3 h-3" />
+                    <span>Change</span>
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-500/40 text-[11px] text-amber-200 leading-relaxed">
+                  Your old code was wiped and permanently blocked. Set a brand-new private code (min 6 characters) that only you know.
+                </div>
+
+                <div className="relative">
+                  <input
+                    type={showCode ? 'text' : 'password'}
+                    maxLength={40}
+                    value={setupCodeInput}
+                    onChange={e => {
+                      setSetupCodeInput(e.target.value);
+                      setCodeError(null);
+                    }}
+                    autoFocus
+                    autoComplete="new-password"
+                    placeholder="New private access code (min 6 chars)"
+                    className="w-full text-sm font-mono py-3 pl-4 pr-10 bg-[#121110] border border-[#C5A880]/40 focus:border-[#C5A880] rounded-xl outline-none text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowCode(!showCode)}
+                    className="absolute right-3.5 top-1/2 -translate-y-1/2 text-[#8A7463] hover:text-[#C5A880] p-1 cursor-pointer"
+                    aria-label={showCode ? 'Hide code' : 'Show code'}
+                  >
+                    {showCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+
+                <input
+                  type={showCode ? 'text' : 'password'}
+                  maxLength={40}
+                  value={confirmSetupCodeInput}
+                  onChange={e => {
+                    setConfirmSetupCodeInput(e.target.value);
+                    setCodeError(null);
+                  }}
+                  autoComplete="new-password"
+                  placeholder="Confirm new private access code"
+                  className="w-full text-sm font-mono py-3 px-4 bg-[#121110] border border-[#C5A880]/40 focus:border-[#C5A880] rounded-xl outline-none text-[#FDFBF7] placeholder:text-xs placeholder:font-sans placeholder-[#8A7463]/70"
+                />
+
+                {codeError && (
+                  <div className="text-xs text-red-400 font-medium text-center">
+                    ✗ {codeError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={isAuthenticating}
+                  className="w-full py-3.5 bg-gradient-to-r from-[#C5A880] to-[#A88B60] hover:from-[#d4b993] hover:to-[#bfa378] text-[#121110] font-bold text-xs tracking-widest uppercase rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer font-sans disabled:opacity-60"
+                >
+                  <Key className="w-4 h-4" />
+                  <span>{isAuthenticating ? 'SECURING...' : 'SAVE PRIVATE CODE & UNLOCK'}</span>
+                </button>
+              </form>
             ) : (
               <form onSubmit={handleVerifyCode} className="space-y-4 pt-1">
                 <div className="px-3.5 py-2 rounded-xl bg-emerald-950/30 border border-emerald-500/30 flex items-center justify-between text-xs">
@@ -903,15 +996,16 @@ export const AdminDispatchModal: React.FC = () => {
                 <div className="relative">
                   <input
                     type={showCode ? 'text' : 'password'}
-                    maxLength={20}
+                    maxLength={40}
                     value={codeInput}
                     onChange={e => {
                       setCodeInput(e.target.value);
                       setCodeError(null);
                     }}
                     autoFocus
+                    autoComplete="current-password"
                     placeholder="Enter security access code"
-                    className={`w-full text-center text-lg tracking-[0.25em] font-mono py-3.5 px-10 bg-[#121110] border rounded-xl outline-none transition-all text-[#FDFBF7] placeholder:text-xs placeholder:tracking-normal placeholder:font-sans placeholder-[#8A7463]/70 ${
+                    className={`w-full text-center text-lg tracking-[0.2em] font-mono py-3.5 px-10 bg-[#121110] border rounded-xl outline-none transition-all text-[#FDFBF7] placeholder:text-xs placeholder:tracking-normal placeholder:font-sans placeholder-[#8A7463]/70 ${
                       codeError
                         ? 'border-red-500 ring-2 ring-red-500/30'
                         : 'border-[#C5A880]/40 focus:border-[#C5A880] focus:ring-2 focus:ring-[#C5A880]/20'
@@ -1016,7 +1110,7 @@ export const AdminDispatchModal: React.FC = () => {
                   Hairology Founder Sales & Dispatch Hub
                 </h3>
                 <span className="text-[10px] bg-emerald-900/60 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded font-mono font-bold">
-                  VERIFIED: {savedCreds?.email || AUTHORIZED_FOUNDER_EMAILS[0]}
+                  VERIFIED: {savedCreds?.email || 'Founder'}
                 </span>
               </div>
               <div className="text-xs text-[#C5A880] font-mono mt-0.5">
@@ -1111,24 +1205,31 @@ export const AdminDispatchModal: React.FC = () => {
           <div className="p-3 bg-[#2A2622] border-b border-[#C5A880]/30 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
             <span className="text-[#C5A880] font-medium flex items-center gap-1.5">
               <Key className="w-3.5 h-3.5" />
-              <span>Update Security Access Code:</span>
+              <span>
+                {envCodeConfigured
+                  ? 'Security Code Managed via Secrets (FOUNDER_ACCESS_CODE)'
+                  : 'Update Private Access Code (signs out all other devices):'}
+              </span>
             </span>
-            <form onSubmit={handleSaveNewCode} className="flex items-center gap-2 w-full sm:w-auto">
-              <input
-                type="text"
-                maxLength={20}
-                value={newCode}
-                onChange={e => setNewCode(e.target.value)}
-                placeholder="New access code (min 4 chars)"
-                className="px-3 py-1.5 bg-[#121110] border border-[#C5A880]/40 rounded-lg text-xs font-mono text-white outline-none w-44"
-              />
-              <button
-                type="submit"
-                className="px-3 py-1.5 bg-[#C5A880] text-[#121110] font-bold rounded-lg text-xs hover:bg-[#d4b993] cursor-pointer"
-              >
-                Save Code
-              </button>
-            </form>
+            {!envCodeConfigured && (
+              <form onSubmit={handleSaveNewCode} className="flex items-center gap-2 w-full sm:w-auto">
+                <input
+                  type="password"
+                  maxLength={40}
+                  value={newCode}
+                  onChange={e => setNewCode(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="New code (min 6 chars)"
+                  className="px-3 py-1.5 bg-[#121110] border border-[#C5A880]/40 rounded-lg text-xs font-mono text-white outline-none w-48"
+                />
+                <button
+                  type="submit"
+                  className="px-3 py-1.5 bg-[#C5A880] text-[#121110] font-bold rounded-lg text-xs hover:bg-[#d4b993] cursor-pointer"
+                >
+                  Save Code
+                </button>
+              </form>
+            )}
             {codeChangeMsg && (
               <span className="text-emerald-400 font-bold text-xs">{codeChangeMsg}</span>
             )}
@@ -2649,7 +2750,7 @@ export const AdminDispatchModal: React.FC = () => {
                 </div>
                 <div>
                   <span className="text-[#8A7463]">Header: </span>
-                  <span className="text-[#C5A880]">x-webhook-secret: {savedCreds?.code || 'YOUR_FOUNDER_CODE'}</span>
+                  <span className="text-[#C5A880]">x-webhook-secret: YOUR_PRIVATE_WEBHOOK_SECRET</span>
                 </div>
                 <div>
                   <span className="text-[#8A7463]">JSON Body: </span>
@@ -2709,7 +2810,7 @@ export const AdminDispatchModal: React.FC = () => {
 
         {/* ================= MODAL FOOTER ================= */}
         <div className="p-4 bg-[#121110] border-t border-white/10 flex items-center justify-between text-xs text-[#8A7463]">
-          <div>Authorized Founder: {savedCreds?.email || AUTHORIZED_FOUNDER_EMAILS[0]} • Connected to {ADMIN_PHONE}</div>
+          <div>Authorized Founder: {savedCreds?.email || 'Founder'} • Connected to {ADMIN_PHONE}</div>
           <button
             type="button"
             onClick={handleLockAndClose}

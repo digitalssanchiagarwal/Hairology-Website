@@ -30,9 +30,22 @@ async function safeParseJson(res: Response): Promise<Record<string, unknown> | n
   }
 }
 
-interface FounderAuthHeaders {
+export interface FounderAuthHeaders {
   email: string;
-  code: string;
+  token?: string;
+  code?: string;
+}
+
+function buildFounderHeaders(authHeaders: FounderAuthHeaders, includeJson = false): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeJson) headers['Content-Type'] = 'application/json';
+  if (authHeaders.email) headers['x-founder-email'] = authHeaders.email;
+  if (authHeaders.token) {
+    headers['Authorization'] = `Bearer ${authHeaders.token}`;
+  } else if (authHeaders.code) {
+    headers['x-founder-code'] = authHeaders.code;
+  }
+  return headers;
 }
 
 const DELIVERY_RANK: Record<Order['orderStatus'], number> = {
@@ -101,7 +114,7 @@ interface CartContextType {
   analytics: OrderAnalytics;
   upsertOrder: (order: Order) => void;
   setOrdersAndAnalytics: (orders: Order[], analytics: OrderAnalytics | null) => void;
-  fetchFounderOrders: (email: string, code: string, forceFirestoreRefresh?: boolean) => Promise<{ ok: boolean; error?: string }>;
+  fetchFounderOrders: (founderAuth: FounderAuthHeaders, forceFirestoreRefresh?: boolean) => Promise<{ ok: boolean; error?: string; unauthorized?: boolean }>;
   updateOrderStatus: (
     orderId: string,
     status: Order['orderStatus'],
@@ -622,11 +635,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         await fetch('/api/orders/purge', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-founder-email': creds.email,
-            'x-founder-code': creds.code,
-          },
+          headers: buildFounderHeaders(creds, true),
           body: JSON.stringify({ orderIds: cleanIds }),
         });
       } catch {
@@ -954,15 +963,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setOrders(nextOrders);
   }, []);
 
-  const fetchFounderOrders = useCallback(async (email: string, code: string, forceFirestoreRefresh = false): Promise<{ ok: boolean; error?: string }> => {
-    lastFounderCredsRef.current = { email, code };
+  const fetchFounderOrders = useCallback(async (founderAuth: FounderAuthHeaders, forceFirestoreRefresh = false): Promise<{ ok: boolean; error?: string; unauthorized?: boolean }> => {
+    lastFounderCredsRef.current = founderAuth;
     try {
       const res = await fetch('/api/orders', {
         cache: 'no-store',
-        headers: {
-          'x-founder-email': email,
-          'x-founder-code': code,
-        },
+        headers: buildFounderHeaders(founderAuth),
       });
       const data = await safeParseJson(res);
       if (data === null) {
@@ -975,7 +981,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
       }
       if (!res.ok) {
-        return { ok: false, error: typeof data.error === 'string' ? data.error : 'Failed to fetch live orders.' };
+        return {
+          ok: false,
+          unauthorized: res.status === 401 || res.status === 403,
+          error: typeof data.error === 'string' ? data.error : 'Failed to fetch live orders.',
+        };
       }
 
       if (isCloudSyncActiveRef.current && !hasSyncedCloudTombstonesRef.current) {
@@ -1009,7 +1019,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const rawServerOrders = data.orders as Order[];
         const serverHasPurged = rawServerOrders.some(o => purgedSet.has(o.id));
         if (serverHasPurged) {
-          void syncPurgedOrdersWithBackend(Array.from(purgedSet), { email, code });
+          void syncPurgedOrdersWithBackend(Array.from(purgedSet), founderAuth);
         }
         const serverOrders = rawServerOrders.filter(o => !purgedSet.has(o.id));
 
@@ -1062,11 +1072,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (merged.length > 0 || purgedSet.size > 0) {
               void fetch('/api/orders/sync-cloud', {
                 method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-founder-email': email,
-                  'x-founder-code': code,
-                },
+                headers: buildFounderHeaders(founderAuth, true),
                 body: JSON.stringify({
                   orders: merged,
                   purgedIds: Array.from(purgedSet),
@@ -1089,11 +1095,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           try {
             const syncRes = await fetch('/api/orders/sync-cloud', {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-founder-email': email,
-                'x-founder-code': code,
-              },
+              headers: buildFounderHeaders(founderAuth, true),
               body: JSON.stringify({
                 orders: needsServerHeal,
                 purgedIds: Array.from(purgedSet),
@@ -1153,11 +1155,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
             method: 'PATCH',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-founder-email': founderAuth.email,
-              'x-founder-code': founderAuth.code,
-            },
+            headers: buildFounderHeaders(founderAuth, true),
             body: JSON.stringify({ orderStatus: status, order: targetOrder }),
           });
           const data = await safeParseJson(res);
@@ -1243,11 +1241,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/verify-upi`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-founder-email': founderAuth.email,
-            'x-founder-code': founderAuth.code,
-          },
+          headers: buildFounderHeaders(founderAuth, true),
           body: JSON.stringify({ order: confirmedLocalOrder || targetOrder }),
         });
         const data = await safeParseJson(res);
@@ -1271,11 +1265,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           await fetch('/api/orders/sync-cloud', {
             method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'x-founder-email': founderAuth.email,
-              'x-founder-code': founderAuth.code,
-            },
+            headers: buildFounderHeaders(founderAuth, true),
             body: JSON.stringify({ orders: [confirmedLocalOrder] }),
           });
         } catch {
@@ -1309,11 +1299,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         await fetch(`/api/orders/${encodeURIComponent(orderId)}/mark-failed`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-founder-email': founderAuth.email,
-            'x-founder-code': founderAuth.code,
-          },
+          headers: buildFounderHeaders(founderAuth, true),
           body: JSON.stringify({ reason, order: targetOrder }),
         });
       } catch (err) {
@@ -1441,11 +1427,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch('/api/orders/manual', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-founder-email': founderAuth.email,
-            'x-founder-code': founderAuth.code,
-          },
+          headers: buildFounderHeaders(founderAuth, true),
           body: JSON.stringify({ order: newOrder }),
         });
         const data = await safeParseJson(res);
@@ -1487,10 +1469,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const res = await fetch('/api/orders/reset', {
             method: 'POST',
-            headers: {
-              'x-founder-email': founderAuth.email,
-              'x-founder-code': founderAuth.code,
-            },
+            headers: buildFounderHeaders(founderAuth),
           });
           const data = await safeParseJson(res);
           if (data !== null && !res.ok) {
@@ -1546,10 +1525,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: 'DELETE',
-          headers: {
-            'x-founder-email': founderAuth.email,
-            'x-founder-code': founderAuth.code,
-          },
+          headers: buildFounderHeaders(founderAuth),
         });
         const data = await safeParseJson(res);
         if (data && Array.isArray(data.purgedIds)) {
@@ -1609,10 +1585,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}`, {
           method: 'DELETE',
-          headers: {
-            'x-founder-email': founderAuth.email,
-            'x-founder-code': founderAuth.code,
-          },
+          headers: buildFounderHeaders(founderAuth),
         });
         const data = await safeParseJson(res);
         if (data && Array.isArray(data.purgedIds)) {
@@ -1668,10 +1641,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         await fetch('/api/orders/clear-unpaid', {
           method: 'POST',
-          headers: {
-            'x-founder-email': founderAuth.email,
-            'x-founder-code': founderAuth.code,
-          },
+          headers: buildFounderHeaders(founderAuth),
         });
       } catch (err) {
         console.warn('Clear unpaid orders notice:', err);
@@ -1769,11 +1739,7 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           try {
             const syncRes = await fetch('/api/orders/sync-cloud', {
               method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                'x-founder-email': founderAuth.email,
-                'x-founder-code': founderAuth.code,
-              },
+              headers: buildFounderHeaders(founderAuth, true),
               body: JSON.stringify({
                 orders: merged,
                 purgedIds: Array.from(purgedSet),

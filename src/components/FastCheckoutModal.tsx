@@ -234,9 +234,27 @@ export const FastCheckoutModal: React.FC = () => {
         const contentType = res.headers.get('content-type') || '';
         if (!res.ok || !contentType.includes('application/json')) return;
         const data = await res.json();
-        if (data?.paid && data?.order) {
-          upsertOrder(data.order);
-          setCompletedOrder(data.order);
+        if (data?.paid) {
+          const paidOrder: Order = {
+            ...pendingOrder,
+            paymentStatus: 'PAID',
+            orderStatus:
+              typeof data.orderStatus === 'string'
+                ? (data.orderStatus as Order['orderStatus'])
+                : 'CONFIRMED',
+            gatewayTransactionId:
+              typeof data.gatewayTransactionId === 'string' && data.gatewayTransactionId
+                ? data.gatewayTransactionId
+                : pendingOrder.gatewayTransactionId,
+            trackingNumber:
+              typeof data.trackingNumber === 'string' && data.trackingNumber
+                ? data.trackingNumber
+                : pendingOrder.trackingNumber,
+            paymentVerifiedAt: new Date().toISOString(),
+            paymentFailureReason: undefined,
+          };
+          upsertOrder(paidOrder);
+          setCompletedOrder(paidOrder);
           setPendingOrder(null);
         } else if (data?.paymentStatus === 'FAILED') {
           setPaymentError(
