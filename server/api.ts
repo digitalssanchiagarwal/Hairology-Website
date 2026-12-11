@@ -824,9 +824,13 @@ function computeOrderAnalytics(orders: Order[]): OrderAnalytics {
   };
 }
 
+function normalizeEmailInput(email: unknown): string {
+  if (typeof email !== 'string') return '';
+  return email.replace(/[\u200B-\u200D\uFEFF\s]+/g, '').toLowerCase();
+}
+
 function isAuthorizedFounderEmail(email: unknown): boolean {
-  if (typeof email !== 'string') return false;
-  const clean = email.trim().toLowerCase();
+  const clean = normalizeEmailInput(email);
   if (!clean) return false;
   const digest = crypto.createHash('sha256').update(`hairology:${clean}`).digest('hex');
   if (AUTHORIZED_FOUNDER_EMAIL_HASHES.has(digest)) return true;
@@ -835,7 +839,7 @@ function isAuthorizedFounderEmail(email: unknown): boolean {
   if (envRaw) {
     const allowedFromEnv = envRaw
       .split(',')
-      .map(s => s.trim().toLowerCase())
+      .map(s => normalizeEmailInput(s))
       .filter(Boolean);
     if (allowedFromEnv.length > 0) {
       return allowedFromEnv.includes(clean);
@@ -845,15 +849,22 @@ function isAuthorizedFounderEmail(email: unknown): boolean {
 }
 
 function requireFounderAuth(req: Request, res: Response, next: NextFunction): void {
+  const customTokenHeader = req.headers['x-founder-token'];
   const authHeader = req.headers['authorization'];
   const headerEmail = req.headers['x-founder-email'];
 
-  if (typeof authHeader !== 'string' || !authHeader.startsWith('Bearer ')) {
+  let token = '';
+  if (typeof customTokenHeader === 'string' && customTokenHeader.trim()) {
+    token = customTokenHeader.trim();
+  } else if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  }
+
+  if (!token) {
     res.status(403).json({ error: 'Access denied. Founder authentication required.' });
     return;
   }
 
-  const token = authHeader.slice(7).trim();
   const verified = verifyFounderToken(token);
   if (!verified) {
     res.status(401).json({
@@ -862,7 +873,8 @@ function requireFounderAuth(req: Request, res: Response, next: NextFunction): vo
     return;
   }
 
-  if (typeof headerEmail === 'string' && headerEmail.trim().toLowerCase() !== verified.email) {
+  const normalizedHeaderEmail = normalizeEmailInput(headerEmail);
+  if (normalizedHeaderEmail && normalizedHeaderEmail !== verified.email) {
     res.status(403).json({ error: 'Access denied. Founder email mismatch.' });
     return;
   }
@@ -897,7 +909,7 @@ export function attachApiRoutes(app: express.Express): void {
       return verifyFounderGoogleIdToken(record.firebaseIdToken);
     }
     if (typeof record.email === 'string') {
-      const normalized = record.email.trim().toLowerCase();
+      const normalized = normalizeEmailInput(record.email);
       if (normalized && isAuthorizedFounderEmail(normalized)) {
         return { email: normalized };
       }

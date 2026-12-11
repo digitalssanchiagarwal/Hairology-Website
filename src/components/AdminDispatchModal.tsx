@@ -342,7 +342,7 @@ export const AdminDispatchModal: React.FC = () => {
 
   const handleVerifyEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleanEmail = emailInput.replace(/\s+/g, '').toLowerCase();
+    const cleanEmail = emailInput.replace(/[\u200B-\u200D\uFEFF\s]+/g, '').toLowerCase();
     if (!cleanEmail || !cleanEmail.includes('@')) {
       setEmailError('Please type your authorized founder email address.');
       return;
@@ -369,10 +369,14 @@ export const AdminDispatchModal: React.FC = () => {
         setEnvCodeConfigured(Boolean(data.envConfigured));
         setAuthStep(data.setupRequired ? 'setup' : 'code');
       } else {
-        setEmailError(
+        const baseError =
           typeof data.error === 'string'
             ? data.error
-            : 'Access denied. Please enter the authorized founder email address.'
+            : 'Access denied. Please enter the authorized founder email address.';
+        setEmailError(
+          res.status === 403
+            ? `${baseError} (Entered: "${cleanEmail}")`
+            : baseError
         );
       }
     } catch {
@@ -497,6 +501,7 @@ export const AdminDispatchModal: React.FC = () => {
       void fetch('/api/founder/logout', {
         method: 'POST',
         headers: {
+          'x-founder-token': savedCreds.token,
           Authorization: `Bearer ${savedCreds.token}`,
           'x-founder-email': savedCreds.email,
         },
@@ -561,6 +566,7 @@ export const AdminDispatchModal: React.FC = () => {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
+          'x-founder-token': savedCreds.token,
           'Authorization': `Bearer ${savedCreds.token}`,
           'x-founder-email': savedCreds.email,
         },
@@ -784,6 +790,7 @@ export const AdminDispatchModal: React.FC = () => {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
+            'x-founder-token': savedCreds.token,
             'Authorization': `Bearer ${savedCreds.token}`,
             'x-founder-email': savedCreds.email,
           },
