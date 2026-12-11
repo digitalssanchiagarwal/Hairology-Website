@@ -1280,12 +1280,12 @@ export const AdminDispatchModal: React.FC = () => {
               }
             >
               <Cloud className={`w-3.5 h-3.5 ${isConnectingFirebase ? 'animate-pulse' : ''}`} />
-              <span className="hidden sm:inline">
+              <span>
                 {isConnectingFirebase
-                  ? 'Syncing...'
+                  ? 'Updating...'
                   : isFirebaseConnected
-                    ? 'Retrieve Firebase'
-                    : 'Connect Firebase'}
+                    ? 'Update Orders'
+                    : 'Sync Cloud Orders'}
               </span>
             </button>
 
@@ -1634,10 +1634,10 @@ export const AdminDispatchModal: React.FC = () => {
                   </div>
                   <div>
                     <div className="font-bold text-white flex items-center gap-2 flex-wrap">
-                      <span>Firebase Cloud Sync &amp; Order Retrieval</span>
+                      <span>Sync Latest Cloud Orders (Accepted Orders Protected)</span>
                     </div>
                     <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
-                      Connect with your authorized founder Google account to sync every confirmed order, deletion, and Total Sales update live across all Founder Panels.
+                      Connect your authorized founder Google account to pull every new &amp; live order from Firebase Cloud. Orders you already accepted are strictly preserved and never overwritten.
                     </p>
                     {firebaseStatusMsg && (
                       <div className="text-[11px] text-amber-300 mt-1 font-medium">
@@ -1655,8 +1655,8 @@ export const AdminDispatchModal: React.FC = () => {
                   <Cloud className="w-3.5 h-3.5" />
                   <span>
                     {isConnectingFirebase
-                      ? 'Connecting Firebase...'
-                      : 'Connect Firebase & Retrieve All Orders'}
+                      ? 'Updating Orders...'
+                      : 'Connect Firebase & Update Orders'}
                   </span>
                 </button>
               </div>

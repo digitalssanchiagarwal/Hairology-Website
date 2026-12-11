@@ -393,7 +393,7 @@ export async function fsConfirmOrderPaid(
       const batch = writeBatch(db);
       batch.update(doc(db, 'orders', order.id), {
         paymentStatus: 'PAID',
-        orderStatus: 'CONFIRMED',
+        orderStatus: nextOrderStatus,
         gatewayTransactionId: confirmationRef,
         paymentVerifiedAt: nowIso,
         paymentInitiated: true,
@@ -404,7 +404,7 @@ export async function fsConfirmOrderPaid(
       if (statusSnap && statusSnap.exists()) {
         batch.update(doc(db, 'orderStatuses', order.id), {
           paymentStatus: 'PAID',
-          orderStatus: 'CONFIRMED',
+          orderStatus: nextOrderStatus,
           gatewayTransactionId: confirmationRef,
           paymentFailureReason: deleteField(),
           updatedAt: serverTimestamp(),
@@ -415,7 +415,7 @@ export async function fsConfirmOrderPaid(
           buildPublicStatusCreateDoc({
             ...order,
             paymentStatus: 'PAID',
-            orderStatus: 'CONFIRMED',
+            orderStatus: nextOrderStatus,
             gatewayTransactionId: confirmationRef,
           })
         );
@@ -661,6 +661,15 @@ export async function fsCreateManualOrder(order: Order): Promise<void> {
   }
 }
 
+const FS_DELIVERY_RANK: Record<Order['orderStatus'], number> = {
+  PAYMENT_FAILED: 0,
+  PENDING_CONFIRMATION: 1,
+  CONFIRMED: 2,
+  DISPATCHED: 3,
+  OUT_FOR_DELIVERY: 4,
+  DELIVERED: 5,
+};
+
 export async function fsSyncPaidOrdersToCloud(
   paidOrdersToHeal: Order[],
   firestoreMap: Map<string, Order>,
@@ -721,7 +730,8 @@ export async function fsSyncPaidOrdersToCloud(
           );
         }
         hasWrites = true;
-      } else if (ord.orderStatus !== existingFs.orderStatus) {
+      } else if (FS_DELIVERY_RANK[ord.orderStatus] > FS_DELIVERY_RANK[existingFs.orderStatus]) {
+        // Strictly forward-only delivery stage progression; never downgrade or overwrite an already-accepted order
         batch.update(doc(db, 'orders', ord.id), {
           orderStatus: ord.orderStatus,
           updatedAt: serverTimestamp(),
