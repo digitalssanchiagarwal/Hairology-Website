@@ -118,10 +118,12 @@ export const AdminDispatchModal: React.FC = () => {
     founderDeleteUnpaidOrder,
     founderClearUnpaidOrders,
     isFirebaseConnected,
+    isFirebaseUserVerified,
     firebaseUserEmail,
     firebaseSyncError,
     unauthorizedDomainHost,
     firebaseAuthSettingsUrl,
+    checkFirebaseDomainStatus,
     connectAndRetrieveFromFirebase,
     disconnectFirebase,
     setFounderUnlocked
@@ -169,7 +171,8 @@ export const AdminDispatchModal: React.FC = () => {
   const [isClearingUnpaid, setIsClearingUnpaid] = useState(false);
   const [isConnectingFirebase, setIsConnectingFirebase] = useState(false);
   const [firebaseStatusMsg, setFirebaseStatusMsg] = useState<string | null>(null);
-  const [copiedDomainHost, setCopiedDomainHost] = useState(false);
+  const [copiedDomainHost, setCopiedDomainHost] = useState<string | null>(null);
+  const [isCheckingDomain, setIsCheckingDomain] = useState(false);
   const [justVerifiedOrderId, setJustVerifiedOrderId] = useState<string | null>(null);
   const [whatsappPromptDoneIds, setWhatsappPromptDoneIds] = useState<string[]>(() =>
     readWhatsappPromptDoneIds()
@@ -1014,6 +1017,13 @@ export const AdminDispatchModal: React.FC = () => {
               </span>
             </div>
 
+            {isFirebaseUserVerified && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-950/50 border border-emerald-500/35 text-[11px] text-emerald-200 flex items-center justify-center gap-1.5">
+                <Cloud className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span>Firebase Cloud verified — unlock below to auto-sync live orders.</span>
+              </div>
+            )}
+
             {authStep === 'email' ? (
               <form onSubmit={handleVerifyEmail} autoComplete="off" className="space-y-4 pt-1">
                 <div className="relative">
@@ -1707,9 +1717,14 @@ export const AdminDispatchModal: React.FC = () => {
                     <div>
                       <div className="font-bold text-white flex items-center gap-2 flex-wrap">
                         <span>Sync Latest Cloud Orders (Accepted Orders Protected)</span>
+                        {typeof window !== 'undefined' && window.location.hostname && (
+                          <span className="text-[10px] font-mono font-normal px-2 py-0.5 rounded bg-[#121110] border border-white/10 text-[#E8DFD1]/70">
+                            {window.location.hostname}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[11px] text-[#E8DFD1]/70 mt-0.5 leading-relaxed">
-                        Connect your authorized founder Google account to pull every new &amp; live order from Firebase Cloud. Orders you already accepted are strictly preserved and never overwritten.
+                        Tap Connect once on each website address you use (for example your custom domain, Vercel URL, or preview panel) with your authorized founder Gmail so every panel stays synced live to the same Firebase order database.
                       </p>
                       {(firebaseStatusMsg || firebaseSyncError) && !unauthorizedDomainHost && (
                         <div className="text-[11px] text-amber-300 mt-1.5 font-medium break-words">
@@ -1733,43 +1748,75 @@ export const AdminDispatchModal: React.FC = () => {
                   </button>
                 </div>
 
-                {unauthorizedDomainHost && (
-                  <div className="p-3 rounded-xl bg-amber-950/55 border border-amber-500/45 space-y-2.5 text-[11px] text-amber-100">
-                    <div className="font-bold text-amber-300 flex items-center gap-1.5">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                      <span>One-Time Step Needed for Your Live Domain</span>
+                {unauthorizedDomainHost && (() => {
+                  const pairedDomain = unauthorizedDomainHost.startsWith('www.')
+                    ? unauthorizedDomainHost.slice(4)
+                    : unauthorizedDomainHost.split('.').length === 2
+                      ? `www.${unauthorizedDomainHost}`
+                      : null;
+                  const domainsToAdd = pairedDomain
+                    ? [unauthorizedDomainHost, pairedDomain]
+                    : [unauthorizedDomainHost];
+                  return (
+                    <div className="p-3 rounded-xl bg-amber-950/55 border border-amber-500/45 space-y-2.5 text-[11px] text-amber-100">
+                      <div className="font-bold text-amber-300 flex items-center gap-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>Domain Not Authorized in Firebase Yet</span>
+                      </div>
+                      <p className="text-amber-100/90 leading-relaxed">
+                        This panel is running on <strong className="text-white">{unauthorizedDomainHost}</strong>, which is not listed in Firebase Authentication -&gt; Authorized domains yet. Add {domainsToAdd.length > 1 ? 'both domains below' : 'the domain below'} in Firebase, save, then tap <strong>Re-check Domain</strong> and <strong>Connect Firebase &amp; Update Orders</strong>.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {domainsToAdd.map(domainItem => (
+                          <div key={domainItem} className="inline-flex items-center gap-1.5">
+                            <code className="px-2.5 py-1.5 rounded-lg bg-[#121110] border border-amber-500/40 font-mono text-amber-200 select-all">
+                              {domainItem}
+                            </code>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(domainItem).catch(() => {});
+                                setCopiedDomainHost(domainItem);
+                                setTimeout(() => setCopiedDomainHost(prev => (prev === domainItem ? null : prev)), 2500);
+                              }}
+                              className="px-2.5 py-1.5 bg-[#121110] hover:bg-[#2A2622] text-amber-200 border border-amber-500/40 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              {copiedDomainHost === domainItem ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                              <span>{copiedDomainHost === domainItem ? 'Copied!' : 'Copy'}</span>
+                            </button>
+                          </div>
+                        ))}
+                        <a
+                          href={firebaseAuthSettingsUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-[#121110] rounded-lg font-bold flex items-center gap-1.5"
+                        >
+                          <span>Open Firebase Authorized Domains</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        <button
+                          type="button"
+                          disabled={isCheckingDomain}
+                          onClick={async () => {
+                            setIsCheckingDomain(true);
+                            const ok = await checkFirebaseDomainStatus();
+                            setIsCheckingDomain(false);
+                            if (ok === true) {
+                              showToast(`Domain ${unauthorizedDomainHost} is now authorized! Tap Connect Firebase & Update Orders.`, 5000);
+                            } else if (ok === false) {
+                              showToast(`Still waiting for "${unauthorizedDomainHost}" to appear in Firebase Authorized Domains.`, 4500);
+                            }
+                          }}
+                          className="px-2.5 py-1.5 bg-[#121110] hover:bg-[#2A2622] text-emerald-300 border border-emerald-500/40 rounded-lg font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`w-3 h-3 ${isCheckingDomain ? 'animate-spin' : ''}`} />
+                          <span>{isCheckingDomain ? 'Checking...' : 'Re-check Domain'}</span>
+                        </button>
+                      </div>
                     </div>
-                    <p className="text-amber-100/90 leading-relaxed">
-                      Firebase blocks Google Sign-In on new domains until you allowlist this domain once. Copy the domain below, open Firebase Authorized Domains, click <strong>Add domain</strong>, paste &amp; save, then tap <strong>Connect Firebase &amp; Update Orders</strong> again.
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <code className="px-2.5 py-1.5 rounded-lg bg-[#121110] border border-amber-500/40 font-mono text-amber-200 select-all">
-                        {unauthorizedDomainHost}
-                      </code>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard?.writeText(unauthorizedDomainHost).catch(() => {});
-                          setCopiedDomainHost(true);
-                          setTimeout(() => setCopiedDomainHost(false), 2500);
-                        }}
-                        className="px-2.5 py-1.5 bg-[#121110] hover:bg-[#2A2622] text-amber-200 border border-amber-500/40 rounded-lg font-bold flex items-center gap-1 cursor-pointer"
-                      >
-                        {copiedDomainHost ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                        <span>{copiedDomainHost ? 'Copied!' : 'Copy Domain'}</span>
-                      </button>
-                      <a
-                        href={firebaseAuthSettingsUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-[#121110] rounded-lg font-bold flex items-center gap-1.5"
-                      >
-                        <span>Open Firebase Authorized Domains</span>
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
             ) : (
               <div className="p-3 bg-emerald-950/35 rounded-2xl border border-emerald-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">

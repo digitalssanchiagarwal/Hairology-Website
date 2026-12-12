@@ -9,7 +9,16 @@ import {
 } from 'firebase/auth';
 import { CartItem, AppliedCoupon, Order, OrderAnalytics, ProductSalesMetric, isFromAwaitingPersistEpoch } from '../types';
 import { PRODUCTS, ADMIN_PHONE, USER_UPI_ID } from '../data/products';
-import { auth, googleProvider, isAuthorizedFounderUser, firebaseProjectId, firebaseDatabaseId } from '../firebase';
+import {
+  auth,
+  googleProvider,
+  isAuthorizedFounderUser,
+  firebaseProjectId,
+  firebaseDatabaseId,
+  checkDomainAuthorizedInFirebase,
+} from '../firebase';
+
+const FORCE_LOGOUT_EPOCH_KEY = 'hairology_founder_epoch_v3_logged_out';
 import {
   fsFetchAllOrdersOnce,
   fsFetchDeletedOrderIds,
@@ -166,10 +175,12 @@ interface CartContextType {
     founderAuth: FounderAuthHeaders
   ) => Promise<{ ok: boolean; message?: string }>;
   isFirebaseConnected: boolean;
+  isFirebaseUserVerified: boolean;
   firebaseUserEmail: string | null;
   firebaseSyncError: string | null;
   unauthorizedDomainHost: string | null;
   firebaseAuthSettingsUrl: string;
+  checkFirebaseDomainStatus: () => Promise<boolean | null>;
   connectAndRetrieveFromFirebase: (
     founderAuth?: FounderAuthHeaders
   ) => Promise<{
@@ -640,9 +651,37 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [unauthorizedDomainHost, setUnauthorizedDomainHost] = useState<string | null>(null);
   const firebaseAuthSettingsUrl = `https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`;
 
-  const isCloudSyncActive = Boolean(firebaseUser && isAuthorizedFounderUser(firebaseUser) && isFounderUnlocked);
+  const isFirebaseUserVerified = Boolean(firebaseUser && isAuthorizedFounderUser(firebaseUser));
+  const isCloudSyncActive = Boolean(isFirebaseUserVerified && isFounderUnlocked);
   const isCloudSyncActiveRef = useRef<boolean>(isCloudSyncActive);
   isCloudSyncActiveRef.current = isCloudSyncActive;
+
+  const checkFirebaseDomainStatus = useCallback(async (): Promise<boolean | null> => {
+    if (typeof window === 'undefined') return null;
+    const currentHost = window.location.hostname;
+    if (!currentHost) return null;
+    const result = await checkDomainAuthorizedInFirebase(currentHost);
+    if (result.authorized === false) {
+      setUnauthorizedDomainHost(currentHost);
+      setFirebaseSyncError(
+        `Domain "${currentHost}" is not yet added to Firebase Authorized Domains.`
+      );
+      return false;
+    }
+    if (result.authorized === true) {
+      setUnauthorizedDomainHost(null);
+      setFirebaseSyncError(prev =>
+        prev && prev.includes('Authorized Domains') ? null : prev
+      );
+      return true;
+    }
+    return null;
+  }, []);
+
+  useEffect(() => {
+    if (!isFounderUnlocked) return;
+    void checkFirebaseDomainStatus();
+  }, [isFounderUnlocked, checkFirebaseDomainStatus]);
 
   const formatFirestoreDiagnostic = useCallback((err: unknown): string => {
     const raw = err instanceof Error ? err.message : String(err || '');
@@ -684,7 +723,6 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
 
   useEffect(() => {
-    const FORCE_LOGOUT_EPOCH_KEY = 'hairology_founder_epoch_v3_logged_out';
     const REDIRECT_FLAG_KEY = 'hairology_pending_firebase_redirect_v1';
     let enforcedOnce = false;
 
@@ -699,10 +737,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // ignore
         }
         if (result?.user) {
+          try {
+            localStorage.setItem(FORCE_LOGOUT_EPOCH_KEY, '1');
+          } catch {
+            // ignore
+          }
           if (isAuthorizedFounderUser(result.user)) {
             setUnauthorizedDomainHost(null);
             setFirebaseSyncError(null);
             setFirebaseUser(result.user);
+            void result.user.getIdToken(true).catch(() => {});
           } else {
             const pickedEmail = result.user.email || 'this Google account';
             setFirebaseSyncError(
@@ -1890,6 +1934,11 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         setFirebaseSyncError(null);
         setUnauthorizedDomainHost(null);
+        try {
+          localStorage.setItem(FORCE_LOGOUT_EPOCH_KEY, '1');
+        } catch {
+          // ignore
+        }
         let user = auth.currentUser;
         if (!user || !isAuthorizedFounderUser(user)) {
           try {
@@ -1942,8 +1991,16 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
           };
         }
 
+        // Force-refresh Firebase ID token so Firestore immediately receives verified founder credentials
+        try {
+          await user.getIdToken(true);
+        } catch {
+          // continue with existing token if offline
+        }
+
         if (founderAuth) {
           lastFounderCredsRef.current = founderAuth;
+          setIsFounderUnlocked(true);
         }
 
         const [{ orders: fsOrders, firestoreMap }, fsDeletedIds, serverSnapshot] = await Promise.all([
@@ -2164,10 +2221,12 @@ export const CartProvider: React.FC<{ children: React.ReactNode }> = ({ children
         founderDeleteUnpaidOrder,
         founderClearUnpaidOrders,
         isFirebaseConnected: isCloudSyncActive,
+        isFirebaseUserVerified,
         firebaseUserEmail: firebaseUser?.email || null,
         firebaseSyncError,
         unauthorizedDomainHost,
         firebaseAuthSettingsUrl,
+        checkFirebaseDomainStatus,
         connectAndRetrieveFromFirebase,
         disconnectFirebase,
         setFounderUnlocked: setIsFounderUnlocked,

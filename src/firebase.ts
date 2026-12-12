@@ -12,6 +12,37 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const firebaseProjectId = firebaseConfig.projectId;
 export const firebaseDatabaseId = firebaseConfig.firestoreDatabaseId;
+export const firebaseApiKey = firebaseConfig.apiKey;
+
+export async function checkDomainAuthorizedInFirebase(
+  hostname: string
+): Promise<{ authorized: boolean | null; authorizedDomains: string[] }> {
+  const cleanHost = hostname.trim().toLowerCase();
+  if (!cleanHost) return { authorized: null, authorizedDomains: [] };
+  if (cleanHost === 'localhost' || cleanHost === '127.0.0.1') {
+    return { authorized: true, authorizedDomains: ['localhost'] };
+  }
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/projects?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) return { authorized: null, authorizedDomains: [] };
+    const data = (await res.json()) as { authorizedDomains?: unknown };
+    if (!Array.isArray(data.authorizedDomains)) {
+      return { authorized: null, authorizedDomains: [] };
+    }
+    const domains = data.authorizedDomains
+      .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+      .map(d => d.trim().toLowerCase());
+    const authorized = domains.some(
+      d => d === cleanHost || (d.startsWith('*.') && cleanHost.endsWith(d.slice(1)))
+    );
+    return { authorized, authorizedDomains: domains };
+  } catch {
+    return { authorized: null, authorizedDomains: [] };
+  }
+}
 
 function createFirestoreInstance(): Firestore {
   try {
